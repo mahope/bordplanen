@@ -91,11 +91,11 @@ const text = {
     vApart: (a: string, b: string) => `${a} og ${b} må ikke sidde sammen`,
     vLocked: (a: string) => `${a} er låst til et andet bord`,
     lock: (n: string) => `Lås ${n}`,
-    emptySeat: (n: number) => `Tom plads ved bord ${n}`,
+    emptySeat: (n: number, k: number) => `Tom plads ${k} ved bord ${n}`,
     free: 'ledig',
     unplaced: 'Ikke placeret:',
     moveHint: 'Træk et navn til en anden plads, eller tryk på et navn og derefter på en plads. En optaget plads bytter.',
-    selected: (n: string) => `${n} er valgt. Tryk på en plads for at flytte.`,
+    selected: (n: string) => `${n} er valgt. Tryk på en plads for at flytte, eller tryk Escape for at fortryde valget.`,
     pngFile: 'bordplan.png',
   },
   en: {
@@ -158,11 +158,11 @@ const text = {
     vApart: (a: string, b: string) => `${a} and ${b} must not sit together`,
     vLocked: (a: string) => `${a} is locked to another table`,
     lock: (n: string) => `Lock ${n}`,
-    emptySeat: (n: number) => `Empty seat at table ${n}`,
+    emptySeat: (n: number, k: number) => `Empty seat ${k} at table ${n}`,
     free: 'free',
     unplaced: 'Not seated:',
     moveHint: 'Drag a name to another seat, or tap a name and then a seat. An occupied seat swaps.',
-    selected: (n: string) => `${n} is selected. Tap a seat to move.`,
+    selected: (n: string) => `${n} is selected. Tap a seat to move, or press Escape to cancel.`,
     pngFile: 'seating-plan.png',
   },
 };
@@ -478,6 +478,19 @@ export function Tool() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [undo, redo]);
+
+  // Escape afbryder et træk eller et valg af gæst (tastatur og skærmlæser).
+  useEffect(() => {
+    if (!FLAGS.dragDrop) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || (!dragRef.current && selected === null)) return;
+      dragRef.current = null;
+      setDrag(null);
+      setSelected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected]);
 
   // ---------- løs
   const runSolve = async () => {
@@ -1008,7 +1021,7 @@ export function Tool() {
                             ) : (
                               <button
                                 type="button"
-                                aria-label={s.emptySeat(ti + 1)}
+                                aria-label={s.emptySeat(ti + 1, i + 1)}
                                 onClick={() => onEmptyClick(t.id, i)}
                                 disabled={!FLAGS.dragDrop || !selected}
                                 className="h-full w-full text-xs text-muted print:hidden"
