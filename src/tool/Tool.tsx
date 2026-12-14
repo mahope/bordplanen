@@ -98,6 +98,8 @@ const text = {
     moveHint: 'Træk et navn til en anden plads, eller tryk på et navn og derefter på en plads. En optaget plads bytter.',
     selected: (n: string) => `${n} er valgt. Tryk på en plads for at flytte, eller tryk Escape for at fortryde valget.`,
     pngFile: 'bordplan.png',
+    seatCount: (g: number, n: number) => `${g} ${g === 1 ? 'gæst' : 'gæster'} og ${n} ${n === 1 ? 'plads' : 'pladser'} i alt.`,
+    seatShort: (k: number) => `Der mangler ${k} ${k === 1 ? 'plads' : 'pladser'}.`,
   },
   en: {
     guestsTitle: 'Guests',
@@ -166,6 +168,8 @@ const text = {
     moveHint: 'Drag a name to another seat, or tap a name and then a seat. An occupied seat swaps.',
     selected: (n: string) => `${n} is selected. Tap a seat to move, or press Escape to cancel.`,
     pngFile: 'seating-plan.png',
+    seatCount: (g: number, n: number) => `${g} ${g === 1 ? 'guest' : 'guests'} and ${n} ${n === 1 ? 'seat' : 'seats'} in total.`,
+    seatShort: (k: number) => `${k} more ${k === 1 ? 'seat is' : 'seats are'} needed.`,
   },
 };
 
@@ -660,6 +664,7 @@ export function Tool() {
     downloadPng(canvas, s.pngFile);
   };
 
+  const totalSeats = tables.reduce((n, t) => n + t.seats, 0);
   const unplaced = doc.plan !== null ? guests.filter((g) => !where.has(g.id) || !tables.some((t) => t.id === where.get(g.id)!.tid)) : [];
   const flagNames = (Object.keys(FLAGS) as (keyof typeof FLAGS)[]).filter((k) => FLAGS[k]).join(' ');
 
@@ -792,6 +797,12 @@ export function Tool() {
         {seatsError && (
           <p id={`${uid}-seats-error`} role="alert" data-seats-error="" className="text-sm text-ink">
             {s.seatsError}
+          </p>
+        )}
+        {tables.length > 0 && (
+          <p data-seat-count="" className="text-sm text-muted">
+            {s.seatCount(guests.length, totalSeats)}
+            {guests.length > totalSeats && <> {s.seatShort(guests.length - totalSeats)}</>}
           </p>
         )}
       </section>
