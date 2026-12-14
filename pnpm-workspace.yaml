@@ -1,0 +1,12 @@
+# Genereret af @shipbymorning/gates (src/npmrc.mjs). Ret ikke i hånden; lockfil-gaten afviser svækkelser.
+registry: https://registry.npmjs.org/
+minimumReleaseAge: 10080
+ignoreScripts: true
+strictDepBuilds: true
+onlyBuiltDependencies: []
+blockExoticSubdeps: true
+trustPolicy: no-downgrade
+engineStrict: true
+saveExact: true
+overrides:
+  'ws@>=8.0.0 <8.23.0': 8.23.0

@@ -1,0 +1,12 @@
+{
+  "slug": "visuel-ramme",
+  "titel": "Visuel rammetest",
+  "beskrivelse": "Fast config til den visuelle rammetest.",
+  "sprog": ["da", "en"],
+  "nat": "2026-11-30",
+  "repoUrl": "https://github.com/mahope/shipbymorning-factory",
+  "rapportUrl": "https://shipbymorning.com/arkiv/nat-2026-11-30",
+  "misbrugEmail": "misbrug@shipbymorning.app",
+  "aiIndhold": false,
+  "routes": ["/"]
+}

@@ -1,0 +1,90 @@
+# Signeret udgivelse (docs/25-nye-ting.md nr. 13). Rammen: builderne må ikke ændre
+# denne fil (patch-tjekket afviser alt under .github/).
+#
+# Ved tagget v0.1.0 (F7 laver det, når værktøjet går live) bygges dist igen fra
+# repoet, og GitHub Artifact Attestations (Sigstore) signerer:
+#   - build-provenance for dist.tar og hver fil i dist/
+#   - CycloneDX-SBOM'en fra pnpm-lock.yaml, knyttet til dist.tar
+# Vite-buildet er deterministisk med samme lockfil og Node-version, så en fil hentet
+# fra det live værktøj kan tjekkes mod repoet:
+#   gh attestation verify index.html -R <ejer>/<repo>
+#
+# To jobs (red team R7). `build` kører builderens kode (vite.config.ts, build-script)
+# uden id-token og kan derfor ikke hente et OIDC-token eller et Sigstore-certifikat.
+# `attest` har id-token, men kører ingen projektkode: det får kun checksummer og SBOM
+# som job-output fra `build` (ingen upload-/download-artifact, så ingen nye actions på
+# allowlisten) og signerer dem med actions/attest. Builderens kode bestemmer stadig,
+# hvad der bygges, men kan ikke bruge tokenet til andet.
+#
+# Gratis for offentlige repos. Ingen hemmeligheder. Alle actions er pinnet på commit-SHA
+# (org-allowlisten).
+name: release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      checksums: ${{ steps.pak.outputs.checksums }}
+      dist_digest: ${{ steps.pak.outputs.dist_digest }}
+      sbom: ${{ steps.pak.outputs.sbom }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: npm install -g --no-audit --no-fund --ignore-scripts pnpm@12.23.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm build
+      - name: SBOM fra lockfilen
+        run: pnpm sbom --sbom-format cyclonedx --lockfile-only --out sbom.cdx.json
+      - name: Pak dist reproducerbart og regn checksummer
+        id: pak
+        run: |
+          tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf dist.tar -C dist .
+          {
+            echo "dist_digest=$(sha256sum dist.tar | cut -d' ' -f1)"
+            echo 'checksums<<SBM_CHECKSUMS'
+            sha256sum dist.tar
+            find dist -type f -print0 | sort -z | xargs -0 sha256sum
+            echo 'SBM_CHECKSUMS'
+            echo "sbom=$(gzip -9n < sbom.cdx.json | base64 -w0)"
+          } >> "$GITHUB_OUTPUT"
+
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      # Kun skal-kommandoer på job-output; ingen checkout, ingen node og ingen pnpm.
+      - name: Checksummer og SBOM fra build-jobbet
+        env:
+          CHECKSUMS: ${{ needs.build.outputs.checksums }}
+          SBOM: ${{ needs.build.outputs.sbom }}
+        run: |
+          printf '%s\n' "$CHECKSUMS" > checksums.txt
+          printf '%s' "$SBOM" | base64 -d | gunzip > sbom.cdx.json
+      - name: Build-provenance for dist
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: checksums.txt
+      - name: SBOM-attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: dist.tar
+          subject-digest: sha256:${{ needs.build.outputs.dist_digest }}
+          sbom-path: sbom.cdx.json

@@ -1,0 +1,17 @@
+{
+  "slug": "bordplanen",
+  "titel": "Bordplanen, der løser sig selv",
+  "beskrivelse": "Skriv gæsterne, vælg borde (runde eller lange, med antal pladser), og angiv hvem der skal sidde sammen, og hvem der helst ikke skal.",
+  "sprog": [
+    "da",
+    "en"
+  ],
+  "nat": "2026-12-14",
+  "repoUrl": "https://github.com/mahope/bordplanen",
+  "rapportUrl": "https://shipbymorning.com/arkiv/nat-2026-12-14-bordplan",
+  "misbrugEmail": "misbrug@shipbymorning.app",
+  "aiIndhold": false,
+  "routes": [
+    "/"
+  ]
+}

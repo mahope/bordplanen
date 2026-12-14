@@ -1,0 +1,108 @@
+@import 'tailwindcss';
+
+/*
+  Ship by Mornings farver: dug om morgenen, nattehimmel og natriumlampe.
+  Lampen bruges kun som fyld bag mørk tekst (AI-mærket, prikken i månen),
+  aldrig som tekst på lys baggrund.
+*/
+:root {
+  color-scheme: light dark;
+  --paper: oklch(96.6% 0.006 250);
+  --surface: oklch(92.8% 0.013 252);
+  --field: oklch(99.2% 0.003 250);
+  --ink: oklch(25.5% 0.062 266);
+  --muted: oklch(46% 0.04 260);
+  --line: oklch(80% 0.022 256);
+  --lamp: oklch(80.5% 0.15 76);
+  --lamp-ink: oklch(25.5% 0.062 266);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: oklch(19.5% 0.045 266);
+    --surface: oklch(24.5% 0.05 266);
+    --field: oklch(16.5% 0.04 266);
+    --ink: oklch(93.5% 0.014 255);
+    --muted: oklch(75% 0.03 256);
+    --line: oklch(40% 0.05 266);
+    --lamp: oklch(80.5% 0.15 76);
+    --lamp-ink: oklch(21% 0.05 266);
+  }
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-field: var(--field);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-lamp: var(--lamp);
+  --color-lamp-ink: var(--lamp-ink);
+  --font-sans: 'Avenir Next', Avenir, 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Ubuntu, Cantarell,
+    'Noto Sans', sans-serif;
+}
+
+@layer base {
+  html {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    margin: 0;
+    font-feature-settings: 'kern', 'liga';
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 3px;
+    border-radius: 4px;
+  }
+
+  textarea:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline-offset: 1px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition-duration: 0.01ms !important;
+      animation-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .link {
+    color: var(--ink);
+    text-decoration-line: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
+  }
+
+  .link:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  /* Skifteseddel: perforeret overkant, som en afrevet seddel fra nattevagten. */
+  .slip {
+    position: relative;
+  }
+
+  .slip::before {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 10px;
+    background-image: radial-gradient(circle at 8px 0, var(--paper) 4.5px, transparent 5px);
+    background-size: 16px 10px;
+    background-repeat: repeat-x;
+  }
+}
