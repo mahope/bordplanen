@@ -39,6 +39,7 @@ const text = {
     listHint: 'Én gæst pr. linje. Ctrl+Enter tilføjer listen.',
     addList: 'Tilføj listen',
     noGuests: 'Ingen gæster endnu.',
+    guestsAdded: (k: number, n: number) => `${k} ${k === 1 ? 'gæst' : 'gæster'} tilføjet. ${n} i alt.`,
     remove: (n: string) => `Fjern ${n}`,
     tablesTitle: 'Borde',
     shape: 'Form',
@@ -109,6 +110,7 @@ const text = {
     listHint: 'One guest per line. Ctrl+Enter adds the list.',
     addList: 'Add the list',
     noGuests: 'No guests yet.',
+    guestsAdded: (k: number, n: number) => `${k} ${k === 1 ? 'guest' : 'guests'} added. ${n} in total.`,
     remove: (n: string) => `Remove ${n}`,
     tablesTitle: 'Tables',
     shape: 'Shape',
@@ -310,6 +312,8 @@ export function Tool() {
   const [ruleKind, setRuleKind] = useState<RuleKind>('together');
   const [ruleError, setRuleError] = useState('');
   const [seatsError, setSeatsError] = useState(false);
+  // Antal tilføjet og i alt, til en høflig skærmlæser-besked (WCAG 4.1.3).
+  const [added, setAdded] = useState<{ k: number; n: number } | null>(null);
 
   const counter = useRef(0);
   const nextId = (p: string) => `${p}${++counter.current}`;
@@ -335,6 +339,7 @@ export function Tool() {
   const addGuests = (names: string[]) => {
     if (!names.length) return;
     setGuests((gs) => [...gs, ...names.map((n) => ({ id: nextId('g'), name: n }))]);
+    setAdded({ k: names.length, n: guests.length + names.length });
   };
   const addOne = () => {
     const n = guestName.trim();
@@ -747,6 +752,9 @@ export function Tool() {
             {s.addList}
           </button>
         </div>
+        <p data-guests-added="" aria-live="polite" className="sr-only">
+          {added ? s.guestsAdded(added.k, added.n) : ''}
+        </p>
         {guests.length === 0 ? (
           <p className="text-sm text-muted">{s.noGuests}</p>
         ) : (
