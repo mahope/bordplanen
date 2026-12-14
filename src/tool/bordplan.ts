@@ -804,8 +804,21 @@ function minimalConflict(p: Problem, cons: Constraint[], deadline: number, stric
     if (stillBad(feasible(p, without, Math.min(deadline, now() + step), 1).status)) core = without;
   }
   // Uafklaret: korte prøver kan have fjernet de egentlige syndere. Kan en plan findes med de tilbageværende
-  // krav, holder de jo samtidig; vis så alle krav i stedet for en forkert delmængde.
-  if (!strict && core.length < cons.length && feasible(p, core, now() + 100, 2).status === 'ok') return cons.slice();
+  // krav, holder de jo samtidig; læg så de fjernede krav tilbage ét ad gangen, indtil der ikke længere findes
+  // en plan. Det krav, der vælter planen, hører med til konflikten, så brugeren ser en kort og relevant liste.
+  if (!strict && core.length < cons.length && feasible(p, core, now() + 100, 2).status === 'ok') {
+    const inCore = new Set(core);
+    const grown = core.slice();
+    const end = now() + 120;
+    for (const c of cons) {
+      if (inCore.has(c)) continue;
+      if (now() > end) return cons.slice();
+      grown.push(c);
+      const st = feasible(p, grown, Math.min(end, now() + 40), 2).status;
+      if (st !== 'ok') return grown;
+    }
+    return cons.slice();
+  }
   return core;
 }
 

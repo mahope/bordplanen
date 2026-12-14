@@ -23,6 +23,22 @@ export function tableLayout(shape: Shape, n: number): TableLayout {
   return l;
 }
 
+/** Smal tegning til meget smalle skærme: alle pladser i én søjle til venstre for bordet. */
+export function columnLayout(n: number): TableLayout {
+  const key = `column:${n}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const rows = Math.max(1, n);
+  const tableW = 24;
+  const rowH = SEAT_H + 8;
+  const width = SEAT_W + GAP + tableW;
+  const height = rows * rowH;
+  const seats = Array.from({ length: n }, (_, i) => ({ x: SEAT_W / 2, y: i * rowH + rowH / 2 }));
+  const l: TableLayout = { width, height, seats, table: { kind: 'rect', x: SEAT_W + GAP, y: 4, w: tableW, h: height - 8 } };
+  cache.set(key, l);
+  return l;
+}
+
 function longLayout(n: number): TableLayout {
   const rows = Math.max(1, Math.ceil(n / 2));
   const tableW = 40;

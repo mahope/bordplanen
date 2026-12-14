@@ -76,7 +76,11 @@ function getWorker(): Worker | null {
         return;
       }
       const p = pending.get(data.id);
-      if (!p) return;
+      // Et svar på en ukendt forespørgsel betyder, at workeren er ude af trit: opgiv den, så intet løfte hænger.
+      if (!p) {
+        failAll();
+        return;
+      }
       pending.delete(data.id);
       // Et svar i forkert form løses i stedet på hovedtråden.
       if (!data.result || typeof data.result !== 'object') p.resolve(solveSafe(p.problem));

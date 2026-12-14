@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { useLang } from '../shipbymorning/Frame';
 import { checkPlan, parseGuestList, type Assignment, type Conflict, type Guest, type Pair, type Problem, type Shape, type SolveResult, type Table } from './bordplan';
 import { FLAGS } from './flags';
-import { SEAT_H, SEAT_W, tableLayout, type TableLayout } from './layout';
+import { SEAT_H, SEAT_W, columnLayout, tableLayout, type TableLayout } from './layout';
 import { downloadPng, drawPlan } from './png';
 import { solveAsync, warmUp } from './solverClient';
 import './print.css';
@@ -185,7 +185,8 @@ function placements(plan: Plan | null): Map<string, { tid: string; idx: number }
 const CONFLICT_KINDS: readonly string[] = ['capacity', 'group-too-large', 'together-apart', 'locked', 'unsatisfiable'];
 
 /** Et svar fra workeren bruges kun, hvis det har den forventede form; ellers vises en fejl i stedet for et nedbrud. */
-function isValidResult(r: unknown, guests: readonly Guest[], tables: readonly Table[]): r is SolveResult {
+function isValidResult(r: unknown, problem: Problem): r is SolveResult {
+  const { guests, tables } = problem;
   if (!r || typeof r !== 'object') return false;
   const o = r as { ok?: unknown; assignment?: unknown; conflicts?: unknown };
   if (o.ok === true) {
@@ -198,7 +199,13 @@ function isValidResult(r: unknown, guests: readonly Guest[], tables: readonly Ta
       if (typeof tid !== 'string' || !used.has(tid)) return false;
       used.set(tid, used.get(tid)! + 1);
     }
-    return tables.every((t) => used.get(t.id)! <= t.seats);
+    if (!tables.every((t) => used.get(t.id)! <= t.seats)) return false;
+    // Et svar, der bryder et krav, vises ikke som en gyldig plan.
+    const at = a as Record<string, unknown>;
+    const known = (x: string) => Object.hasOwn(at, x);
+    if (problem.together.some(([x, y]) => known(x) && known(y) && at[x] !== at[y])) return false;
+    if (problem.apart.some(([x, y]) => known(x) && known(y) && at[x] === at[y])) return false;
+    return Object.entries(problem.locked ?? {}).every(([g, tid]) => !known(g) || at[g] === tid);
   }
   if (o.ok !== false || !Array.isArray(o.conflicts)) return false;
   return o.conflicts.every((c: unknown) => {
@@ -247,7 +254,10 @@ function FitBox({ shape, seats, children }: { shape: Shape; seats: number; child
     return () => ro.disconnect();
   }, []);
   const full = tableLayout(shape, seats);
-  const l = avail !== null && avail > 0 && avail < full.width * MIN_SCALE ? tableLayout('long', seats) : full;
+  const fits = (t: TableLayout) => avail === null || avail <= 0 || avail >= t.width * MIN_SCALE;
+  // Rundt → langt → én søjle, indtil tegningen kan være der uden vandret rulning og med læsbare navne.
+  const long = tableLayout('long', seats);
+  const l = fits(full) ? full : fits(long) ? long : columnLayout(seats);
   const { width, height } = l;
   const k = avail !== null && avail > 0 && avail < width ? Math.max(MIN_SCALE, avail / width) : 1;
   return (
@@ -490,7 +500,7 @@ export function Tool() {
       result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
     }
     if (id !== request.current) return;
-    if (!isValidResult(result, guests, tables)) result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
+    if (!isValidResult(result, problem)) result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
     if (result.ok) {
       commit((d) => {
         const prevPos = placements(d.plan);
