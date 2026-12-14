@@ -5,6 +5,7 @@ Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
 ## [Unreleased]
 
 ### Ændret
+- En fejl ved "Tilføj krav" (samme gæst eller kravet findes allerede) forsvinder, når brugeren ændrer Gæst A, Gæst B eller Krav, så den ikke står forældet tilbage.
 - Når en gæst, et krav eller et bord fjernes, flytter fokus til den næste fjern-knap eller et relevant felt i stedet for at forsvinde (WCAG 2.4.3).
 - Bord-sektionen viser antal gæster og pladser i alt, og hvor mange pladser der mangler.
 - Ctrl+Enter (Cmd+Enter på Mac) i gæstelisten tilføjer listen, og hjælpeteksten nævner det.

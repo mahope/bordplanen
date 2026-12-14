@@ -385,6 +385,11 @@ export function Tool() {
   // ---------- krav
   const effA = guests.some((g) => g.id === ruleA) ? ruleA : (guests[0]?.id ?? '');
   const effB = guests.some((g) => g.id === ruleB) ? ruleB : (guests[1]?.id ?? guests[0]?.id ?? '');
+  // Et nyt valg gør en gammel fejlmeddelelse forældet.
+  const pickRule = (set: () => void) => {
+    set();
+    setRuleError('');
+  };
   const addRule = () => {
     if (!effA || !effB) return;
     if (effA === effB) {
@@ -837,7 +842,7 @@ export function Tool() {
             <label htmlFor={`${uid}-a`} className="block font-medium text-ink">
               {s.a}
             </label>
-            <select id={`${uid}-a`} value={effA} onChange={(e) => setRuleA(e.target.value)} className={`${field} mt-1`}>
+            <select id={`${uid}-a`} value={effA} onChange={(e) => pickRule(() => setRuleA(e.target.value))} className={`${field} mt-1`}>
               {guests.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -849,7 +854,7 @@ export function Tool() {
             <label htmlFor={`${uid}-kind`} className="block font-medium text-ink">
               {s.kind}
             </label>
-            <select id={`${uid}-kind`} value={ruleKind} onChange={(e) => setRuleKind(e.target.value as RuleKind)} className={`${field} mt-1`}>
+            <select id={`${uid}-kind`} value={ruleKind} onChange={(e) => pickRule(() => setRuleKind(e.target.value as RuleKind))} className={`${field} mt-1`}>
               <option value="together">{s.together}</option>
               <option value="apart">{s.apart}</option>
               {FLAGS.wishes && <option value="wish">{s.wish}</option>}
@@ -859,7 +864,7 @@ export function Tool() {
             <label htmlFor={`${uid}-b`} className="block font-medium text-ink">
               {s.b}
             </label>
-            <select id={`${uid}-b`} value={effB} onChange={(e) => setRuleB(e.target.value)} className={`${field} mt-1`}>
+            <select id={`${uid}-b`} value={effB} onChange={(e) => pickRule(() => setRuleB(e.target.value))} className={`${field} mt-1`}>
               {guests.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
