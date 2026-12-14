@@ -46,6 +46,7 @@ const text = {
     long: 'Langt',
     seats: 'Pladser',
     addTable: 'Tilføj bord',
+    seatsError: 'Angiv et antal pladser fra 1 til 60.',
     rulesTitle: 'Krav',
     a: 'Gæst A',
     b: 'Gæst B',
@@ -113,6 +114,7 @@ const text = {
     long: 'Long',
     seats: 'Seats',
     addTable: 'Add table',
+    seatsError: 'Enter a number of seats from 1 to 60.',
     rulesTitle: 'Rules',
     a: 'Guest A',
     b: 'Guest B',
@@ -292,6 +294,7 @@ export function Tool() {
   const [ruleB, setRuleB] = useState('');
   const [ruleKind, setRuleKind] = useState<RuleKind>('together');
   const [ruleError, setRuleError] = useState('');
+  const [seatsError, setSeatsError] = useState(false);
 
   const counter = useRef(0);
   const nextId = (p: string) => `${p}${++counter.current}`;
@@ -339,7 +342,11 @@ export function Tool() {
   // ---------- borde
   const addTable = () => {
     const n = Math.round(Number(seats));
-    if (!Number.isFinite(n) || n < 1) return;
+    if (seats.trim() === '' || !Number.isFinite(n) || n < 1) {
+      setSeatsError(true);
+      return;
+    }
+    setSeatsError(false);
     const count = Math.min(n, 60);
     setTables((ts) => [...ts, { id: nextId('t'), shape, seats: count }]);
   };
@@ -759,7 +766,18 @@ export function Tool() {
               min={1}
               max={60}
               value={seats}
-              onChange={(e) => setSeats(e.target.value)}
+              onChange={(e) => {
+                setSeats(e.target.value);
+                setSeatsError(false);
+              }}
+              onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  addTable();
+                }
+              }}
+              aria-invalid={seatsError || undefined}
+              aria-describedby={seatsError ? `${uid}-seats-error` : undefined}
               className={`${field} mt-1 w-28`}
             />
           </div>
@@ -767,6 +785,11 @@ export function Tool() {
             {s.addTable}
           </button>
         </div>
+        {seatsError && (
+          <p id={`${uid}-seats-error`} role="alert" data-seats-error="" className="text-sm text-ink">
+            {s.seatsError}
+          </p>
+        )}
       </section>
 
       {/* Krav */}

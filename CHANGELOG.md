@@ -5,6 +5,7 @@ Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
 ## [Unreleased]
 
 ### Ændret
+- Et ugyldigt antal pladser giver nu en synlig fejl knyttet til feltet i stedet for at blive ignoreret, og Enter i feltet tilføjer bordet (WCAG 3.3.1).
 - Knappen "Fjern krav" har nu et entydigt tilgængeligt navn med kravets gæster (WCAG 2.4.6).
 - Tomme pladser har nu et entydigt tilgængeligt navn med pladsens nummer, fx "Tom plads 3 ved bord 1" (WCAG 2.4.6).
 - Escape afbryder et træk eller et valg af gæst, og vejledningen nævner det (WCAG 2.1.1).
