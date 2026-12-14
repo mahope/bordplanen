@@ -14,7 +14,17 @@ const pending = new Map<number, { problem: Problem; resolve: (r: SolveResult) =>
 function scriptUrl(url: string): string {
   const tt = (globalThis as unknown as { trustedTypes?: TrustedTypesLike }).trustedTypes;
   if (tt && typeof tt.createPolicy === 'function') {
-    const policy = tt.createPolicy('bordplan-worker', { createScriptURL: (s) => s });
+    // Kun præcis workerens egen URL fra egen origin slipper igennem policyen.
+    const expected = new URL(url, globalThis.location?.href).href;
+    const policy = tt.createPolicy('bordplan-worker', {
+      createScriptURL: (s) => {
+        const u = new URL(s, globalThis.location?.href);
+        if (u.href !== expected || u.origin !== globalThis.location?.origin) {
+          throw new TypeError('Ugyldig worker-URL');
+        }
+        return u.href;
+      },
+    });
     return policy.createScriptURL(url) as string;
   }
   return url;

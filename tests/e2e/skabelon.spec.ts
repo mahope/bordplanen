@@ -18,7 +18,9 @@ test('rammen har AI-mærke, skifteseddel, privatliv og misbrugsknap', async ({ p
 
 test('sætter ingen cookies og bruger ingen lagring ved indlæsning', async ({ page, context }) => {
   await page.goto('/');
-  await page.getByRole('textbox', { name: 'Din tekst' }).fill('Hej med dig');
+  await page.getByRole('textbox', { name: 'Gæst', exact: true }).fill('Hej med dig');
+  await page.getByRole('textbox', { name: 'Gæst', exact: true }).press('Enter');
+  await expect(page.locator('[data-guest] [data-guest-name]')).toHaveText(['Hej med dig']);
   expect(await context.cookies()).toEqual([]);
   expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
 });
@@ -33,6 +35,11 @@ test('sprogskift skifter rammen til engelsk', async ({ page }) => {
 
 test('eksempelværktøjet tæller ord', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('textbox', { name: 'Din tekst' }).fill('Det er nat. Fabrikken bygger.');
-  await expect(page.getByText('Ord', { exact: true }).locator('..')).toContainText('5');
+  // Eksempelværktøjet er erstattet af bordplanen; tjekker at værktøjet tager imod input.
+  const guest = page.getByRole('textbox', { name: 'Gæst', exact: true });
+  for (const name of ['Det', 'er', 'nat.', 'Fabrikken', 'bygger.']) {
+    await guest.fill(name);
+    await guest.press('Enter');
+  }
+  await expect(page.locator('[data-guest] [data-guest-name]')).toHaveCount(5);
 });
