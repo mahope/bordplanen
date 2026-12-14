@@ -181,6 +181,17 @@ const btnPrimary =
   'inline-flex min-h-11 items-center justify-center rounded-md bg-ink px-5 text-sm font-semibold text-paper hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50';
 const smallBtn = 'inline-flex h-8 min-w-8 items-center justify-center rounded-md px-2 text-sm text-muted hover:text-ink';
 
+/**
+ * Når en fjern-knap forsvinder, flyttes fokus til næste (ellers forrige) elements fjern-knap eller til et
+ * felt, der bliver stående, så tastatur- og skærmlæserbrugere ikke mister deres plads (WCAG 2.4.3).
+ */
+function focusAfterRemove(btn: HTMLElement, item: string, fallbackId: string) {
+  const own = btn.closest(item);
+  const sib = own?.nextElementSibling ?? own?.previousElementSibling ?? null;
+  const next = sib?.querySelector<HTMLElement>('[data-remove]') ?? document.getElementById(fallbackId);
+  next?.focus();
+}
+
 function placements(plan: Plan | null): Map<string, { tid: string; idx: number }> {
   const m = new Map<string, { tid: string; idx: number }>();
   if (!plan) return m;
@@ -740,7 +751,16 @@ export function Tool() {
                 <span data-guest-name="" className="min-w-0 truncate text-ink">
                   {g.name}
                 </span>
-                <button type="button" aria-label={s.remove(g.name)} onClick={() => removeGuest(g.id)} className={smallBtn}>
+                <button
+                  type="button"
+                  data-remove=""
+                  aria-label={s.remove(g.name)}
+                  onClick={(e) => {
+                    focusAfterRemove(e.currentTarget, 'li', `${uid}-guest`);
+                    removeGuest(g.id);
+                  }}
+                  className={smallBtn}
+                >
                   ×
                 </button>
               </li>
@@ -868,7 +888,16 @@ export function Tool() {
                   <strong className="font-semibold">{name(r.a)}</strong> <span className="text-muted">{s.ruleText[r.kind]}</span>{' '}
                   <strong className="font-semibold">{name(r.b)}</strong>
                 </span>
-                <button type="button" aria-label={s.removeRule(`${name(r.a)} ${s.ruleText[r.kind]} ${name(r.b)}`)} onClick={() => setRules((rs) => rs.filter((x) => x.id !== r.id))} className={smallBtn}>
+                <button
+                  type="button"
+                  data-remove=""
+                  aria-label={s.removeRule(`${name(r.a)} ${s.ruleText[r.kind]} ${name(r.b)}`)}
+                  onClick={(e) => {
+                    focusAfterRemove(e.currentTarget, 'li', `${uid}-a`);
+                    setRules((rs) => rs.filter((x) => x.id !== r.id));
+                  }}
+                  className={smallBtn}
+                >
                   ×
                 </button>
               </li>
@@ -982,7 +1011,16 @@ export function Tool() {
                     <h3 className="text-sm font-semibold text-ink">
                       {s.table(ti + 1)} <span className="font-normal text-muted">· {s.shapeName[t.shape]} · {s.seatsN(t.seats)}</span>
                     </h3>
-                    <button type="button" aria-label={s.removeTable(ti + 1)} onClick={() => removeTable(t.id)} className={`${smallBtn} print:hidden`}>
+                    <button
+                      type="button"
+                      data-remove=""
+                      aria-label={s.removeTable(ti + 1)}
+                      onClick={(e) => {
+                        focusAfterRemove(e.currentTarget, '[data-table]', `${uid}-seats`);
+                        removeTable(t.id);
+                      }}
+                      className={`${smallBtn} print:hidden`}
+                    >
                       ×
                     </button>
                   </div>

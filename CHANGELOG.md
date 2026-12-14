@@ -5,6 +5,7 @@ Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
 ## [Unreleased]
 
 ### Ændret
+- Når en gæst, et krav eller et bord fjernes, flytter fokus til den næste fjern-knap eller et relevant felt i stedet for at forsvinde (WCAG 2.4.3).
 - Bord-sektionen viser antal gæster og pladser i alt, og hvor mange pladser der mangler.
 - Ctrl+Enter (Cmd+Enter på Mac) i gæstelisten tilføjer listen, og hjælpeteksten nævner det.
 - Et ugyldigt antal pladser giver nu en synlig fejl knyttet til feltet i stedet for at blive ignoreret, og Enter i feltet tilføjer bordet (WCAG 3.3.1).
