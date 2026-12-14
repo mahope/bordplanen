@@ -6,8 +6,12 @@ interface Request {
   problem: Problem;
 }
 
-self.onmessage = (e: MessageEvent<Request>) => {
-  const { id, problem } = e.data;
+self.onmessage = (e: MessageEvent<unknown>) => {
+  // Kun beskeder fra egen origin med den forventede form behandles.
+  if (e.origin && e.origin !== self.location.origin) return;
+  const data = e.data as Partial<Request> | null;
+  if (!data || typeof data !== 'object' || typeof data.id !== 'number' || !data.problem || typeof data.problem !== 'object') return;
+  const { id, problem } = data as Request;
   let result: SolveResult;
   try {
     result = solve(problem);

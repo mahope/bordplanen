@@ -45,11 +45,15 @@ function getWorker(): Worker | null {
   if (worker) return worker;
   try {
     worker = new Worker(scriptUrl(workerUrl), { type: 'module', name: 'bordplan' });
-    worker.onmessage = (e: MessageEvent<{ id: number; result: SolveResult }>) => {
-      const p = pending.get(e.data.id);
+    worker.onmessage = (e: MessageEvent<unknown>) => {
+      // Kun svar fra egen origin med den forventede form behandles.
+      if (e.origin && e.origin !== globalThis.location?.origin) return;
+      const data = e.data as { id?: unknown; result?: unknown } | null;
+      if (!data || typeof data !== 'object' || typeof data.id !== 'number' || !data.result || typeof data.result !== 'object') return;
+      const p = pending.get(data.id);
       if (!p) return;
-      pending.delete(e.data.id);
-      p.resolve(e.data.result);
+      pending.delete(data.id);
+      p.resolve(data.result as SolveResult);
     };
     worker.onerror = () => failAll();
   } catch {

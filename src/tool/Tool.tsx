@@ -324,7 +324,8 @@ export function Tool() {
         const row = plan[tid]!;
         while (row.length <= idx) row.push(null);
         row[idx] = guest;
-        if (from) plan[from.tid]![from.idx] = target;
+        const fromRow = from ? plan[from.tid] : undefined;
+        if (from && fromRow) fromRow[from.idx] = target;
         return { plan, locked: d.locked };
       });
     },
