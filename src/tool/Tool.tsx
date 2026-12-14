@@ -1,98 +1,920 @@
-// Example tool. The night's builders replace everything in src/tool/ (and may add files),
-// but keep the export name Tool. Use useLang() for the UI language.
-import { useId, useMemo, useState } from 'react';
+// Bordplanen, der løser sig selv. Alt bor i hukommelsen; løseren kører i en Web Worker.
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { useLang } from '../shipbymorning/Frame';
-import { count } from './count';
+import { checkPlan, parseGuestList, type Assignment, type Conflict, type Guest, type Pair, type Problem, type Shape, type Table } from './bordplan';
+import { FLAGS } from './flags';
+import { SEAT_H, SEAT_W, tableLayout } from './layout';
+import { downloadPng, drawPlan } from './png';
+import { solveAsync, warmUp } from './solverClient';
+import './print.css';
+
+type RuleKind = 'together' | 'apart' | 'wish';
+interface Rule {
+  id: string;
+  kind: RuleKind;
+  a: string;
+  b: string;
+}
+type Plan = Record<string, (string | null)[]>;
+interface Doc {
+  plan: Plan | null;
+  locked: string[];
+  past: { plan: Plan | null; locked: string[] }[];
+  future: { plan: Plan | null; locked: string[] }[];
+}
+interface Status {
+  state: 'solving' | 'ok' | 'infeasible';
+  run: number;
+  conflicts: Conflict[];
+  nGuests: number;
+  nSeats: number;
+}
 
 const text = {
   da: {
-    label: 'Din tekst',
-    hint: 'Indsæt eller skriv. Tallene opdateres, mens du skriver.',
-    characters: 'Tegn',
-    noSpaces: 'Uden mellemrum',
-    words: 'Ord',
-    sentences: 'Sætninger',
-    reading: 'Læsetid',
-    minutes: (n: number) => (n === 1 ? '1 minut' : `${n} minutter`),
-    clear: 'Ryd teksten',
-    empty: 'Skriv noget for at se tallene.',
+    guestsTitle: 'Gæster',
+    guest: 'Gæst',
+    addGuest: 'Tilføj gæst',
+    list: 'Gæsteliste',
+    listHint: 'Én gæst pr. linje.',
+    addList: 'Tilføj listen',
+    noGuests: 'Ingen gæster endnu.',
+    remove: (n: string) => `Fjern ${n}`,
+    tablesTitle: 'Borde',
+    shape: 'Form',
+    round: 'Rundt',
+    long: 'Langt',
+    seats: 'Pladser',
+    addTable: 'Tilføj bord',
+    rulesTitle: 'Krav',
+    a: 'Gæst A',
+    b: 'Gæst B',
+    kind: 'Krav',
+    together: 'Skal sidde sammen',
+    apart: 'Må ikke sidde sammen',
+    wish: 'Sidder gerne sammen',
+    addRule: 'Tilføj krav',
+    removeRule: 'Fjern krav',
+    sameGuest: 'Vælg to forskellige gæster.',
+    duplicate: 'Kravet findes allerede.',
+    noRules: 'Ingen krav endnu.',
+    ruleText: { together: 'skal sidde sammen med', apart: 'må ikke sidde sammen med', wish: 'sidder gerne sammen med' },
+    solve: 'Find bordplan',
+    reroll: 'Ny plan',
+    undo: 'Fortryd',
+    redo: 'Gentag',
+    print: 'Print',
+    png: 'Hent PNG',
+    planTitle: 'Bordplan',
+    table: (n: number) => `Bord ${n}`,
+    shapeName: { round: 'rundt', long: 'langt' },
+    seatsN: (n: number) => (n === 1 ? '1 plads' : `${n} pladser`),
+    removeTable: (n: number) => `Fjern bord ${n}`,
+    noTables: 'Opret et bord for at se planen.',
+    solving: 'Finder en bordplan …',
+    ok: 'Bordplanen holder alle krav.',
+    infeasible: 'Kravene kan ikke opfyldes samtidig:',
+    capacity: (g: number, s: number) => `${g} gæster, men kun ${s} pladser.`,
+    kindLabel: {
+      capacity: 'For få pladser',
+      'group-too-large': 'Gruppen er for stor',
+      'together-apart': 'Modstridende krav',
+      locked: 'Låste pladser i strid',
+      unsatisfiable: 'Kan ikke opfyldes samtidig',
+    } as Record<Conflict['kind'], string>,
+    wishes: (m: number, t: number) => `${m} af ${t} ønsker opfyldt`,
+    violationsTitle: 'Planen bryder disse krav:',
+    vTogether: (a: string, b: string) => `${a} og ${b} skal sidde sammen`,
+    vApart: (a: string, b: string) => `${a} og ${b} må ikke sidde sammen`,
+    vLocked: (a: string) => `${a} er låst til et andet bord`,
+    lock: (n: string) => `Lås ${n}`,
+    emptySeat: (n: number) => `Tom plads ved bord ${n}`,
+    free: 'ledig',
+    unplaced: 'Ikke placeret:',
+    moveHint: 'Træk et navn til en anden plads, eller tryk på et navn og derefter på en plads. En optaget plads bytter.',
+    selected: (n: string) => `${n} er valgt. Tryk på en plads for at flytte.`,
+    pngFile: 'bordplan.png',
   },
   en: {
-    label: 'Your text',
-    hint: 'Paste or type. The numbers update as you type.',
-    characters: 'Characters',
-    noSpaces: 'Without spaces',
-    words: 'Words',
-    sentences: 'Sentences',
-    reading: 'Reading time',
-    minutes: (n: number) => (n === 1 ? '1 minute' : `${n} minutes`),
-    clear: 'Clear text',
-    empty: 'Type something to see the numbers.',
+    guestsTitle: 'Guests',
+    guest: 'Guest',
+    addGuest: 'Add guest',
+    list: 'Guest list',
+    listHint: 'One guest per line.',
+    addList: 'Add the list',
+    noGuests: 'No guests yet.',
+    remove: (n: string) => `Remove ${n}`,
+    tablesTitle: 'Tables',
+    shape: 'Shape',
+    round: 'Round',
+    long: 'Long',
+    seats: 'Seats',
+    addTable: 'Add table',
+    rulesTitle: 'Rules',
+    a: 'Guest A',
+    b: 'Guest B',
+    kind: 'Rule',
+    together: 'Must sit together',
+    apart: 'Must not sit together',
+    wish: 'Would like to sit together',
+    addRule: 'Add rule',
+    removeRule: 'Remove rule',
+    sameGuest: 'Pick two different guests.',
+    duplicate: 'That rule already exists.',
+    noRules: 'No rules yet.',
+    ruleText: { together: 'must sit with', apart: 'must not sit with', wish: 'would like to sit with' },
+    solve: 'Find seating plan',
+    reroll: 'New plan',
+    undo: 'Undo',
+    redo: 'Redo',
+    print: 'Print',
+    png: 'Download PNG',
+    planTitle: 'Seating plan',
+    table: (n: number) => `Table ${n}`,
+    shapeName: { round: 'round', long: 'long' },
+    seatsN: (n: number) => (n === 1 ? '1 seat' : `${n} seats`),
+    removeTable: (n: number) => `Remove table ${n}`,
+    noTables: 'Add a table to see the plan.',
+    solving: 'Finding a seating plan …',
+    ok: 'The plan keeps every rule.',
+    infeasible: 'These rules cannot all hold at once:',
+    capacity: (g: number, s: number) => `${g} guests, but only ${s} seats.`,
+    kindLabel: {
+      capacity: 'Not enough seats',
+      'group-too-large': 'Group too large',
+      'together-apart': 'Contradicting rules',
+      locked: 'Locked seats conflict',
+      unsatisfiable: 'Cannot hold at once',
+    } as Record<Conflict['kind'], string>,
+    wishes: (m: number, t: number) => `${m} of ${t} wishes met`,
+    violationsTitle: 'The plan breaks these rules:',
+    vTogether: (a: string, b: string) => `${a} and ${b} must sit together`,
+    vApart: (a: string, b: string) => `${a} and ${b} must not sit together`,
+    vLocked: (a: string) => `${a} is locked to another table`,
+    lock: (n: string) => `Lock ${n}`,
+    emptySeat: (n: number) => `Empty seat at table ${n}`,
+    free: 'free',
+    unplaced: 'Not seated:',
+    moveHint: 'Drag a name to another seat, or tap a name and then a seat. An occupied seat swaps.',
+    selected: (n: string) => `${n} is selected. Tap a seat to move.`,
+    pngFile: 'seating-plan.png',
   },
 };
+
+const field =
+  'block w-full rounded-md border border-line bg-field px-3 py-2 text-base text-ink focus-visible:border-ink min-h-11';
+const btn =
+  'inline-flex min-h-11 items-center justify-center rounded-md border border-line bg-surface px-4 text-sm font-medium text-ink hover:border-ink disabled:cursor-not-allowed disabled:opacity-50';
+const btnPrimary =
+  'inline-flex min-h-11 items-center justify-center rounded-md bg-ink px-5 text-sm font-semibold text-paper hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50';
+const smallBtn = 'inline-flex h-8 min-w-8 items-center justify-center rounded-md px-2 text-sm text-muted hover:text-ink';
+
+function placements(plan: Plan | null): Map<string, { tid: string; idx: number }> {
+  const m = new Map<string, { tid: string; idx: number }>();
+  if (!plan) return m;
+  for (const [tid, seats] of Object.entries(plan)) seats.forEach((g, idx) => g && m.set(g, { tid, idx }));
+  return m;
+}
+
+function LockIcon({ closed }: { closed: boolean }) {
+  return (
+    <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+      <rect x="3" y="7" width="10" height="7" rx="1.5" fill={closed ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.5" />
+      <path d={closed ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1'} fill="none" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
 
 export function Tool() {
   const { lang } = useLang();
   const s = text[lang];
-  const id = useId();
-  const [value, setValue] = useState('');
-  const c = useMemo(() => count(value), [value]);
-  const nf = new Intl.NumberFormat(lang === 'da' ? 'da-DK' : 'en-GB');
+  const uid = useId();
 
-  const stats = [
-    { label: s.characters, value: nf.format(c.characters) },
-    { label: s.noSpaces, value: nf.format(c.charactersNoSpaces) },
-    { label: s.words, value: nf.format(c.words) },
-    { label: s.sentences, value: nf.format(c.sentences) },
-  ];
+  const [guests, setGuests] = useState<Guest[]>([]);
+  const [tables, setTables] = useState<Table[]>([]);
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [doc, setDoc] = useState<Doc>({ plan: null, locked: [], past: [], future: [] });
+  const [status, setStatus] = useState<Status | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [drag, setDrag] = useState<{ guest: string; x: number; y: number } | null>(null);
+
+  const [guestName, setGuestName] = useState('');
+  const [guestList, setGuestList] = useState('');
+  const [shape, setShape] = useState<Shape>('round');
+  const [seats, setSeats] = useState('8');
+  const [ruleA, setRuleA] = useState('');
+  const [ruleB, setRuleB] = useState('');
+  const [ruleKind, setRuleKind] = useState<RuleKind>('together');
+  const [ruleError, setRuleError] = useState('');
+
+  const counter = useRef(0);
+  const nextId = (p: string) => `${p}${++counter.current}`;
+  const request = useRef(0);
+  const seedRef = useRef(0);
+  const dragRef = useRef<{ guest: string; x0: number; y0: number; active: boolean } | null>(null);
+  const suppressClick = useRef(false);
+
+  useEffect(() => warmUp(), []);
+
+  const nameById = useMemo(() => new Map(guests.map((g) => [g.id, g.name])), [guests]);
+  const name = useCallback((id: string) => nameById.get(id) ?? '?', [nameById]);
+  const where = useMemo(() => placements(doc.plan), [doc.plan]);
+  const lockedSet = useMemo(() => new Set(doc.locked), [doc.locked]);
+
+  // ---------- gæster
+  const addGuests = (names: string[]) => {
+    if (!names.length) return;
+    setGuests((gs) => [...gs, ...names.map((n) => ({ id: nextId('g'), name: n }))]);
+  };
+  const addOne = () => {
+    const n = guestName.trim();
+    if (!n) return;
+    addGuests([n]);
+    setGuestName('');
+  };
+  const removeGuest = (id: string) => {
+    setGuests((gs) => gs.filter((g) => g.id !== id));
+    setRules((rs) => rs.filter((r) => r.a !== id && r.b !== id));
+    setDoc((d) => ({
+      ...d,
+      plan: d.plan ? Object.fromEntries(Object.entries(d.plan).map(([t, xs]) => [t, xs.map((g) => (g === id ? null : g))])) : null,
+      locked: d.locked.filter((g) => g !== id),
+    }));
+    if (selected === id) setSelected(null);
+  };
+
+  // ---------- borde
+  const addTable = () => {
+    const n = Math.round(Number(seats));
+    if (!Number.isFinite(n) || n < 1) return;
+    const count = Math.min(n, 60);
+    setTables((ts) => [...ts, { id: nextId('t'), shape, seats: count }]);
+  };
+  const removeTable = (id: string) => {
+    setTables((ts) => ts.filter((t) => t.id !== id));
+    setDoc((d) => {
+      if (!d.plan) return d;
+      const plan = { ...d.plan };
+      const gone = new Set(plan[id] ?? []);
+      delete plan[id];
+      return { ...d, plan, locked: d.locked.filter((g) => !gone.has(g)) };
+    });
+  };
+
+  // ---------- krav
+  const effA = guests.some((g) => g.id === ruleA) ? ruleA : (guests[0]?.id ?? '');
+  const effB = guests.some((g) => g.id === ruleB) ? ruleB : (guests[1]?.id ?? guests[0]?.id ?? '');
+  const addRule = () => {
+    if (!effA || !effB) return;
+    if (effA === effB) {
+      setRuleError(s.sameGuest);
+      return;
+    }
+    const kind: RuleKind = ruleKind === 'wish' && !FLAGS.wishes ? 'together' : ruleKind;
+    const dup = rules.some((r) => r.kind === kind && ((r.a === effA && r.b === effB) || (r.a === effB && r.b === effA)));
+    if (dup) {
+      setRuleError(s.duplicate);
+      return;
+    }
+    setRuleError('');
+    setRules((rs) => [...rs, { id: nextId('r'), kind, a: effA, b: effB }]);
+  };
+
+  // ---------- problem og tjek
+  const pairs = (k: RuleKind): Pair[] => rules.filter((r) => r.kind === k).map((r) => [r.a, r.b] as const);
+  const together = pairs('together');
+  const apart = pairs('apart');
+  const wishes = FLAGS.wishes ? pairs('wish') : [];
+
+  const assignment: Assignment = useMemo(() => {
+    const a: Assignment = {};
+    for (const [g, p] of where) if (nameById.has(g)) a[g] = p.tid;
+    return a;
+  }, [where, nameById]);
+
+  const hasPlan = doc.plan !== null && Object.keys(assignment).length > 0;
+  const violations = hasPlan
+    ? checkPlan({ guests, tables, together, apart }, assignment).filter((v) => v.kind === 'together' || v.kind === 'apart' || v.kind === 'locked')
+    : [];
+  const wishesMet = wishes.filter(([x, y]) => assignment[x] !== undefined && assignment[x] === assignment[y]).length;
+
+  // ---------- plan-ændringer med fortryd
+  const commit = useCallback((f: (d: Doc) => { plan: Plan | null; locked: string[] } | null) => {
+    setDoc((d) => {
+      const next = f(d);
+      if (!next) return d;
+      return { plan: next.plan, locked: next.locked, past: [...d.past, { plan: d.plan, locked: d.locked }].slice(-100), future: [] };
+    });
+  }, []);
+
+  const moveGuest = useCallback(
+    (guest: string, tid: string, idx: number) => {
+      commit((d) => {
+        if (!d.plan || !d.plan[tid]) return null;
+        if (d.locked.includes(guest)) return null;
+        const target = d.plan[tid]![idx] ?? null;
+        if (target === guest) return null;
+        if (target && d.locked.includes(target)) return null;
+        const plan: Plan = Object.fromEntries(Object.entries(d.plan).map(([t, xs]) => [t, xs.slice()]));
+        let from: { tid: string; idx: number } | null = null;
+        for (const [t, xs] of Object.entries(plan)) {
+          const i = xs.indexOf(guest);
+          if (i >= 0) from = { tid: t, idx: i };
+        }
+        const row = plan[tid]!;
+        while (row.length <= idx) row.push(null);
+        row[idx] = guest;
+        if (from) plan[from.tid]![from.idx] = target;
+        return { plan, locked: d.locked };
+      });
+    },
+    [commit],
+  );
+
+  const toggleLock = (guest: string) => {
+    commit((d) => ({ plan: d.plan, locked: d.locked.includes(guest) ? d.locked.filter((g) => g !== guest) : [...d.locked, guest] }));
+  };
+
+  const undo = useCallback(() => {
+    setDoc((d) => {
+      const prev = d.past[d.past.length - 1];
+      if (!prev) return d;
+      return { plan: prev.plan, locked: prev.locked, past: d.past.slice(0, -1), future: [{ plan: d.plan, locked: d.locked }, ...d.future] };
+    });
+  }, []);
+  const redo = useCallback(() => {
+    setDoc((d) => {
+      const next = d.future[0];
+      if (!next) return d;
+      return { plan: next.plan, locked: next.locked, past: [...d.past, { plan: d.plan, locked: d.locked }], future: d.future.slice(1) };
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!FLAGS.undoRedo) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undo, redo]);
+
+  // ---------- løs
+  const runSolve = async () => {
+    const id = ++request.current;
+    const seed = ++seedRef.current;
+    const locked: Record<string, string> = {};
+    if (FLAGS.lockReroll) {
+      for (const g of doc.locked) {
+        const p = where.get(g);
+        if (p && nameById.has(g) && tables.some((t) => t.id === p.tid)) locked[g] = p.tid;
+      }
+    }
+    const problem: Problem = { guests, tables, together, apart, wishes, locked, seed };
+    const nSeats = tables.reduce((a, t) => a + t.seats, 0);
+    setStatus((st) => ({ state: 'solving', run: st?.run ?? 0, conflicts: st?.conflicts ?? [], nGuests: guests.length, nSeats }));
+    const result = await solveAsync(problem);
+    if (id !== request.current) return;
+    if (result.ok) {
+      commit((d) => {
+        const prevPos = placements(d.plan);
+        const keep = d.locked.filter((g) => locked[g] !== undefined);
+        // Sammen-grupper og ønsker sidder side om side: sorter efter komponent.
+        const comp = new Map<string, number>();
+        const parent = new Map<string, string>();
+        const find = (x: string): string => {
+          let r = x;
+          while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+          return r;
+        };
+        for (const [x, y] of [...together, ...wishes]) {
+          const rx = find(x);
+          const ry = find(y);
+          if (rx !== ry) parent.set(ry, rx);
+        }
+        guests.forEach((g, i) => {
+          const r = find(g.id);
+          if (!comp.has(r)) comp.set(r, i);
+        });
+        const plan: Plan = {};
+        for (const t of tables) {
+          const row: (string | null)[] = new Array<string | null>(t.seats).fill(null);
+          const here = guests.filter((g) => result.assignment[g.id] === t.id);
+          for (const g of here) {
+            const p = prevPos.get(g.id);
+            if (keep.includes(g.id) && p && p.tid === t.id && p.idx < t.seats && row[p.idx] === null) row[p.idx] = g.id;
+          }
+          const rest = here
+            .filter((g) => !row.includes(g.id))
+            .map((g, i) => ({ g, k: comp.get(find(g.id)) ?? 0, i }))
+            .sort((a, b) => a.k - b.k || a.i - b.i);
+          let j = 0;
+          for (const { g } of rest) {
+            while (row[j] !== null) j++;
+            row[j] = g.id;
+          }
+          plan[t.id] = row;
+        }
+        return { plan, locked: keep };
+      });
+    }
+    setStatus((st) => ({
+      state: result.ok ? 'ok' : 'infeasible',
+      run: (st?.run ?? 0) + 1,
+      conflicts: result.ok ? [] : result.conflicts,
+      nGuests: guests.length,
+      nSeats,
+    }));
+    setSelected(null);
+  };
+
+  // ---------- træk og slip (pointer events: mus, touch og pen)
+  useEffect(() => {
+    if (!FLAGS.dragDrop) return;
+    const onMove = (e: globalThis.PointerEvent) => {
+      const d = dragRef.current;
+      if (!d) return;
+      if (!d.active && Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 5) d.active = true;
+      if (d.active) {
+        e.preventDefault();
+        setDrag({ guest: d.guest, x: e.clientX, y: e.clientY });
+      }
+    };
+    const onUp = (e: globalThis.PointerEvent) => {
+      const d = dragRef.current;
+      dragRef.current = null;
+      if (!d) return;
+      if (d.active) {
+        setDrag(null);
+        suppressClick.current = true;
+        setTimeout(() => {
+          suppressClick.current = false;
+        }, 0);
+        const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-seat]');
+        const tid = el?.getAttribute('data-tid');
+        const idx = Number(el?.getAttribute('data-idx'));
+        if (tid && Number.isInteger(idx)) moveGuest(d.guest, tid, idx);
+      }
+    };
+    const onCancel = () => {
+      dragRef.current = null;
+      setDrag(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+    };
+  }, [moveGuest]);
+
+  const onNameDown = (e: PointerEvent, guest: string) => {
+    if (!FLAGS.dragDrop || lockedSet.has(guest)) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    dragRef.current = { guest, x0: e.clientX, y0: e.clientY, active: false };
+  };
+
+  const onNameClick = (guest: string, tid: string, idx: number) => {
+    if (suppressClick.current || !FLAGS.dragDrop) return;
+    if (selected && selected !== guest) {
+      moveGuest(selected, tid, idx);
+      setSelected(null);
+      return;
+    }
+    if (lockedSet.has(guest)) return;
+    setSelected(selected === guest ? null : guest);
+  };
+
+  const onEmptyClick = (tid: string, idx: number) => {
+    if (!selected) return;
+    moveGuest(selected, tid, idx);
+    setSelected(null);
+  };
+
+  // ---------- eksport
+  const exportPng = () => {
+    const canvas = drawPlan(
+      s.planTitle,
+      tables.map((t, i) => ({
+        table: t,
+        title: `${s.table(i + 1)} · ${s.shapeName[t.shape]} · ${s.seatsN(t.seats)}`,
+        seats: Array.from({ length: t.seats }, (_, k) => {
+          const g = doc.plan?.[t.id]?.[k] ?? null;
+          return g && nameById.has(g) ? name(g) : null;
+        }),
+      })),
+    );
+    downloadPng(canvas, s.pngFile);
+  };
+
+  const unplaced = hasPlan ? guests.filter((g) => !where.has(g.id) || !tables.some((t) => t.id === where.get(g.id)!.tid)) : [];
+  const flagNames = (Object.keys(FLAGS) as (keyof typeof FLAGS)[]).filter((k) => FLAGS[k]).join(' ');
+
+  const conflictText = (c: Conflict): string => {
+    if (c.kind === 'capacity') return status ? s.capacity(status.nGuests, status.nSeats) : c.message;
+    if (lang === 'da') return c.message;
+    return `${s.kindLabel[c.kind]}: ${c.guests.map(name).join(', ')}`;
+  };
 
   return (
-    <section aria-labelledby={`${id}-label`}>
-      <label id={`${id}-label`} htmlFor={`${id}-input`} className="block font-medium text-ink">
-        {s.label}
-      </label>
-      <p id={`${id}-hint`} className="mt-1 text-sm text-muted">
-        {s.hint}
-      </p>
-      <textarea
-        id={`${id}-input`}
-        aria-describedby={`${id}-hint`}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        rows={7}
-        spellCheck
-        className="mt-3 block w-full resize-y rounded-md border border-line bg-field px-4 py-3 text-base leading-relaxed text-ink placeholder:text-muted focus-visible:border-ink"
-      />
-      <div className="mt-3 flex justify-end">
-        <button
-          type="button"
-          onClick={() => setValue('')}
-          disabled={value === ''}
-          className="min-h-11 rounded-md px-3 text-sm text-muted underline-offset-4 hover:text-ink hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:no-underline"
-        >
-          {s.clear}
-        </button>
-      </div>
-
-      <div aria-live="polite" className="mt-6">
-        {value === '' ? (
-          <p className="text-muted">{s.empty}</p>
+    <div data-bordplan="" data-flags={flagNames} className="space-y-10">
+      {/* Gæster */}
+      <section aria-labelledby={`${uid}-guests`} className="space-y-4 print:hidden">
+        <h2 id={`${uid}-guests`} className="text-xl font-semibold text-ink">
+          {s.guestsTitle}
+        </h2>
+        <div>
+          <label htmlFor={`${uid}-guest`} className="block font-medium text-ink">
+            {s.guest}
+          </label>
+          <div className="mt-1 flex gap-2">
+            <input
+              id={`${uid}-guest`}
+              type="text"
+              autoComplete="off"
+              value={guestName}
+              onChange={(e) => setGuestName(e.target.value)}
+              onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  addOne();
+                }
+              }}
+              className={field}
+            />
+            <button type="button" onClick={addOne} className={`${btn} shrink-0`}>
+              {s.addGuest}
+            </button>
+          </div>
+        </div>
+        <div>
+          <label htmlFor={`${uid}-list`} className="block font-medium text-ink">
+            {s.list}
+          </label>
+          <p id={`${uid}-list-hint`} className="text-sm text-muted">
+            {s.listHint}
+          </p>
+          <textarea
+            id={`${uid}-list`}
+            aria-describedby={`${uid}-list-hint`}
+            rows={4}
+            value={guestList}
+            onChange={(e) => setGuestList(e.target.value)}
+            className={`${field} mt-1 resize-y`}
+          />
+          <button
+            type="button"
+            className={`${btn} mt-2`}
+            onClick={() => {
+              addGuests(parseGuestList(guestList));
+              setGuestList('');
+            }}
+          >
+            {s.addList}
+          </button>
+        </div>
+        {guests.length === 0 ? (
+          <p className="text-sm text-muted">{s.noGuests}</p>
         ) : (
-          <>
-            <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-line bg-line sm:grid-cols-4">
-              {stats.map((st) => (
-                <div key={st.label} className="bg-paper px-4 py-3">
-                  <dt className="text-sm text-muted">{st.label}</dt>
-                  <dd className="mt-1 text-2xl font-semibold tabular-nums text-ink">{st.value}</dd>
-                </div>
-              ))}
-            </dl>
-            <p className="mt-4 text-ink">
-              {s.reading}: <strong className="font-semibold tabular-nums">{s.minutes(c.readingMinutes)}</strong>
-            </p>
-          </>
+          <ul className="flex flex-wrap gap-2" aria-label={s.guestsTitle}>
+            {guests.map((g) => (
+              <li key={g.id} data-guest="" className="flex max-w-full items-center gap-1 rounded-full border border-line bg-surface py-0.5 pl-3 pr-1 text-sm">
+                <span data-guest-name="" className="min-w-0 truncate text-ink">
+                  {g.name}
+                </span>
+                <button type="button" aria-label={s.remove(g.name)} onClick={() => removeGuest(g.id)} className={smallBtn}>
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
-      </div>
-    </section>
+      </section>
+
+      {/* Borde */}
+      <section aria-labelledby={`${uid}-tables`} className="space-y-3 print:hidden">
+        <h2 id={`${uid}-tables`} className="text-xl font-semibold text-ink">
+          {s.tablesTitle}
+        </h2>
+        <div className="flex flex-wrap items-end gap-3">
+          <div>
+            <label htmlFor={`${uid}-shape`} className="block font-medium text-ink">
+              {s.shape}
+            </label>
+            <select id={`${uid}-shape`} value={shape} onChange={(e) => setShape(e.target.value as Shape)} className={`${field} mt-1 w-36`}>
+              <option value="round">{s.round}</option>
+              <option value="long">{s.long}</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${uid}-seats`} className="block font-medium text-ink">
+              {s.seats}
+            </label>
+            <input
+              id={`${uid}-seats`}
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={60}
+              value={seats}
+              onChange={(e) => setSeats(e.target.value)}
+              className={`${field} mt-1 w-28`}
+            />
+          </div>
+          <button type="button" onClick={addTable} className={btn}>
+            {s.addTable}
+          </button>
+        </div>
+      </section>
+
+      {/* Krav */}
+      <section aria-labelledby={`${uid}-rules`} className="space-y-3 print:hidden">
+        <h2 id={`${uid}-rules`} className="text-xl font-semibold text-ink">
+          {s.rulesTitle}
+        </h2>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label htmlFor={`${uid}-a`} className="block font-medium text-ink">
+              {s.a}
+            </label>
+            <select id={`${uid}-a`} value={effA} onChange={(e) => setRuleA(e.target.value)} className={`${field} mt-1`}>
+              {guests.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${uid}-kind`} className="block font-medium text-ink">
+              {s.kind}
+            </label>
+            <select id={`${uid}-kind`} value={ruleKind} onChange={(e) => setRuleKind(e.target.value as RuleKind)} className={`${field} mt-1`}>
+              <option value="together">{s.together}</option>
+              <option value="apart">{s.apart}</option>
+              {FLAGS.wishes && <option value="wish">{s.wish}</option>}
+            </select>
+          </div>
+          <div>
+            <label htmlFor={`${uid}-b`} className="block font-medium text-ink">
+              {s.b}
+            </label>
+            <select id={`${uid}-b`} value={effB} onChange={(e) => setRuleB(e.target.value)} className={`${field} mt-1`}>
+              {guests.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={addRule} disabled={guests.length < 2} className={btn}>
+            {s.addRule}
+          </button>
+          {ruleError && (
+            <p role="alert" className="text-sm text-ink">
+              {ruleError}
+            </p>
+          )}
+        </div>
+        {rules.length === 0 ? (
+          <p className="text-sm text-muted">{s.noRules}</p>
+        ) : (
+          <ul className="space-y-1">
+            {rules.map((r) => (
+              <li key={r.id} data-rule="" data-kind={r.kind} className="flex items-center justify-between gap-2 rounded-md border border-line px-3 py-1 text-sm">
+                <span className="min-w-0 break-words text-ink">
+                  <strong className="font-semibold">{name(r.a)}</strong> <span className="text-muted">{s.ruleText[r.kind]}</span>{' '}
+                  <strong className="font-semibold">{name(r.b)}</strong>
+                </span>
+                <button type="button" aria-label={s.removeRule} onClick={() => setRules((rs) => rs.filter((x) => x.id !== r.id))} className={smallBtn}>
+                  ×
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {/* Handlinger og status */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap gap-2 print:hidden">
+          <button type="button" onClick={runSolve} className={btnPrimary}>
+            {s.solve}
+          </button>
+          {FLAGS.lockReroll && hasPlan && (
+            <button type="button" onClick={runSolve} className={btn}>
+              {s.reroll}
+            </button>
+          )}
+          {FLAGS.undoRedo && hasPlan && (
+            <>
+              <button type="button" onClick={undo} disabled={doc.past.length === 0} className={btn}>
+                {s.undo}
+              </button>
+              <button type="button" onClick={redo} disabled={doc.future.length === 0} className={btn}>
+                {s.redo}
+              </button>
+            </>
+          )}
+          {FLAGS.export && hasPlan && (
+            <>
+              <button type="button" onClick={() => window.print()} className={btn}>
+                {s.print}
+              </button>
+              <button type="button" onClick={exportPng} className={btn}>
+                {s.png}
+              </button>
+            </>
+          )}
+        </div>
+
+        {status && (
+          <div data-plan-status="" data-state={status.state} data-run={String(status.run)} role="status" className="space-y-2 print:hidden">
+            <p className="font-medium text-ink">{status.state === 'solving' ? s.solving : status.state === 'ok' ? s.ok : s.infeasible}</p>
+            {status.state === 'infeasible' && (
+              <ul className="space-y-2">
+                {status.conflicts.map((c, i) => (
+                  <li key={i} data-conflict="" data-kind={c.kind} className="rounded-md border-2 border-ink bg-surface px-3 py-2 text-sm text-ink">
+                    <span className="font-semibold">{s.kindLabel[c.kind]}: </span>
+                    {conflictText(c)}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {FLAGS.wishes && status?.state === 'ok' && hasPlan && wishes.length > 0 && (
+          <p data-wishes="" data-met={String(wishesMet)} data-total={String(wishes.length)} className="text-sm text-ink">
+            {s.wishes(wishesMet, wishes.length)}
+          </p>
+        )}
+        {violations.length > 0 && (
+          <div className="rounded-md border-2 border-dashed border-ink px-3 py-2 print:hidden" aria-live="polite">
+            <p className="text-sm font-semibold text-ink">{s.violationsTitle}</p>
+            <ul className="mt-1 list-disc pl-5 text-sm text-ink">
+              {violations.map((v, i) => (
+                <li key={i} data-violation="" data-kind={v.kind}>
+                  {v.kind === 'together'
+                    ? s.vTogether(name(v.guests[0]!), name(v.guests[1]!))
+                    : v.kind === 'apart'
+                      ? s.vApart(name(v.guests[0]!), name(v.guests[1]!))
+                      : s.vLocked(name(v.guests[0]!))}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      {/* Tegningen */}
+      <section aria-labelledby={`${uid}-plan`} className="space-y-3">
+        <h2 id={`${uid}-plan`} className="text-xl font-semibold text-ink">
+          {s.planTitle}
+        </h2>
+        {FLAGS.dragDrop && hasPlan && <p className="text-sm text-muted print:hidden">{selected ? s.selected(name(selected)) : s.moveHint}</p>}
+        {unplaced.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm print:hidden">
+            <span className="text-muted">{s.unplaced}</span>
+            {unplaced.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                aria-pressed={selected === g.id}
+                onClick={() => setSelected(selected === g.id ? null : g.id)}
+                className={`rounded-full border px-3 py-1 text-ink ${selected === g.id ? 'border-ink bg-lamp text-lamp-ink' : 'border-line bg-surface'}`}
+              >
+                {g.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {tables.length === 0 ? (
+          <p className="text-sm text-muted">{s.noTables}</p>
+        ) : (
+          <div className="flex flex-wrap justify-center gap-4">
+            {tables.map((t, ti) => {
+              const l = tableLayout(t.shape, t.seats);
+              const row = doc.plan?.[t.id] ?? [];
+              return (
+                <div key={t.id} data-table={String(ti + 1)} data-shape={t.shape} className="bp-table max-w-full rounded-lg border border-line bg-paper p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-ink">
+                      {s.table(ti + 1)} <span className="font-normal text-muted">· {s.shapeName[t.shape]} · {s.seatsN(t.seats)}</span>
+                    </h3>
+                    <button type="button" aria-label={s.removeTable(ti + 1)} onClick={() => removeTable(t.id)} className={`${smallBtn} print:hidden`}>
+                      ×
+                    </button>
+                  </div>
+                  <div className="max-w-full overflow-x-auto print:overflow-visible">
+                    <div className="relative mx-auto" style={{ width: l.width, height: l.height }}>
+                      {l.table.kind === 'circle' ? (
+                        <div
+                          aria-hidden="true"
+                          className="absolute rounded-full border border-line bg-surface"
+                          style={{ left: l.table.cx - l.table.r, top: l.table.cy - l.table.r, width: l.table.r * 2, height: l.table.r * 2 }}
+                        />
+                      ) : (
+                        <div
+                          aria-hidden="true"
+                          className="absolute rounded-md border border-line bg-surface"
+                          style={{ left: l.table.x, top: l.table.y, width: l.table.w, height: l.table.h }}
+                        />
+                      )}
+                      {l.seats.map((p, i) => {
+                        const raw = row[i] ?? null;
+                        const g = raw && nameById.has(raw) ? raw : null;
+                        const isLocked = g !== null && lockedSet.has(g);
+                        const isSel = g !== null && selected === g;
+                        const pos = { left: p.x - SEAT_W / 2, top: p.y - SEAT_H / 2, width: SEAT_W, height: SEAT_H };
+                        return (
+                          <div
+                            key={i}
+                            data-seat=""
+                            data-tid={t.id}
+                            data-idx={i}
+                            data-empty={g ? undefined : ''}
+                            data-locked={isLocked ? '' : undefined}
+                            className={`absolute flex items-center overflow-hidden rounded-lg border ${
+                              g
+                                ? isSel
+                                  ? 'border-ink bg-lamp text-lamp-ink'
+                                  : isLocked
+                                    ? 'border-2 border-ink bg-field text-ink'
+                                    : 'border-muted bg-field text-ink'
+                                : 'border-dashed border-line'
+                            } ${drag && !g ? 'bg-surface' : ''}`}
+                            style={pos}
+                          >
+                            {g ? (
+                              <>
+                                <button
+                                  type="button"
+                                  data-seat-name=""
+                                  title={name(g)}
+                                  onPointerDown={(e) => onNameDown(e, g)}
+                                  onClick={() => onNameClick(g, t.id, i)}
+                                  aria-pressed={FLAGS.dragDrop ? isSel : undefined}
+                                  className={`block h-full min-w-0 flex-1 select-none truncate pl-2 pr-1 text-left text-[13px] font-medium leading-[38px] ${
+                                    FLAGS.dragDrop && !isLocked ? 'cursor-grab touch-none' : ''
+                                  }`}
+                                >
+                                  {name(g)}
+                                </button>
+                                {FLAGS.lockReroll && (
+                                  <button
+                                    type="button"
+                                    aria-label={s.lock(name(g))}
+                                    aria-pressed={isLocked}
+                                    onClick={() => toggleLock(g)}
+                                    className={`mr-0.5 flex h-7 w-6 shrink-0 items-center justify-center rounded ${isLocked ? 'text-ink' : 'text-muted'} hover:text-ink ${
+                                      isLocked ? '' : 'print:hidden'
+                                    }`}
+                                  >
+                                    <LockIcon closed={isLocked} />
+                                  </button>
+                                )}
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={s.emptySeat(ti + 1)}
+                                onClick={() => onEmptyClick(t.id, i)}
+                                disabled={!FLAGS.dragDrop || !selected}
+                                className="h-full w-full text-xs text-muted print:hidden"
+                              >
+                                {s.free}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {drag && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed z-50 rounded-lg border border-ink bg-lamp px-3 py-2 text-[13px] font-medium text-lamp-ink shadow-lg"
+          style={{ left: drag.x + 8, top: drag.y + 8 }}
+        >
+          {name(drag.guest)}
+        </div>
+      )}
+    </div>
   );
 }

@@ -1,0 +1,18 @@
+/* Print: A4, kun planen. Formularer og knapper skjules med Tailwinds print:hidden. */
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #fff;
+    color: #000;
+  }
+
+  .bp-table {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

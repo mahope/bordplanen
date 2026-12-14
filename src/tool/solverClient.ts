@@ -1,0 +1,65 @@
+// Kører løseren i en Web Worker fra egen origin. Falder tilbage til hovedtråden, hvis workeren ikke kan startes.
+import workerUrl from './solver.worker.ts?worker&url';
+import { solve, type Problem, type SolveResult } from './bordplan';
+
+interface TrustedTypesLike {
+  createPolicy: (name: string, rules: { createScriptURL: (s: string) => string }) => { createScriptURL: (s: string) => unknown };
+}
+
+let worker: Worker | null = null;
+let broken = false;
+let nextId = 1;
+const pending = new Map<number, { problem: Problem; resolve: (r: SolveResult) => void }>();
+
+function scriptUrl(url: string): string {
+  const tt = (globalThis as unknown as { trustedTypes?: TrustedTypesLike }).trustedTypes;
+  if (tt && typeof tt.createPolicy === 'function') {
+    const policy = tt.createPolicy('bordplan-worker', { createScriptURL: (s) => s });
+    return policy.createScriptURL(url) as string;
+  }
+  return url;
+}
+
+function failAll(): void {
+  broken = true;
+  worker?.terminate();
+  worker = null;
+  for (const [id, p] of pending) {
+    pending.delete(id);
+    p.resolve(solve(p.problem));
+  }
+}
+
+function getWorker(): Worker | null {
+  if (broken || typeof Worker === 'undefined') return null;
+  if (worker) return worker;
+  try {
+    worker = new Worker(scriptUrl(workerUrl), { type: 'module', name: 'bordplan' });
+    worker.onmessage = (e: MessageEvent<{ id: number; result: SolveResult }>) => {
+      const p = pending.get(e.data.id);
+      if (!p) return;
+      pending.delete(e.data.id);
+      p.resolve(e.data.result);
+    };
+    worker.onerror = () => failAll();
+  } catch {
+    broken = true;
+    worker = null;
+  }
+  return worker;
+}
+
+/** Start workeren i forvejen, så første løsning ikke venter på opstart. */
+export function warmUp(): void {
+  getWorker();
+}
+
+export function solveAsync(problem: Problem): Promise<SolveResult> {
+  const w = getWorker();
+  if (!w) return Promise.resolve(solve(problem));
+  const id = nextId++;
+  return new Promise((resolve) => {
+    pending.set(id, { problem, resolve });
+    w.postMessage({ id, problem });
+  });
+}

@@ -1,0 +1,707 @@
+// Ren logik for bordplanen: parser, løser og tjek. Ingen DOM, ingen React.
+// Løseren kører i en Web Worker i browseren (solver.worker.ts) og direkte i Vitest.
+
+export type Shape = 'round' | 'long';
+export interface Guest {
+  id: string;
+  name: string;
+}
+export interface Table {
+  id: string;
+  shape: Shape;
+  seats: number;
+}
+export type Pair = readonly [string, string];
+export interface Problem {
+  guests: Guest[];
+  tables: Table[];
+  together: Pair[];
+  apart: Pair[];
+  wishes?: Pair[];
+  locked?: Record<string, string>;
+  seed?: number;
+  timeLimitMs?: number;
+}
+export type Assignment = Record<string, string>;
+export interface Conflict {
+  kind: 'capacity' | 'group-too-large' | 'together-apart' | 'locked' | 'unsatisfiable';
+  guests: string[];
+  message: string;
+}
+export type SolveResult =
+  | { ok: true; assignment: Assignment; wishesMet: number; wishesTotal: number }
+  | { ok: false; conflicts: Conflict[] };
+export interface Violation {
+  kind: 'together' | 'apart' | 'capacity' | 'locked';
+  guests: string[];
+  tableId?: string;
+}
+
+const DEFAULT_TIME_LIMIT_MS = 1500;
+
+export function parseGuestList(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+}
+
+/** Lille, deterministisk PRNG (mulberry32). */
+function rng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+// ---------------------------------------------------------------------------
+// checkPlan
+
+export function checkPlan(problem: Problem, a: Assignment): Violation[] {
+  const out: Violation[] = [];
+  for (const [x, y] of problem.together) {
+    if (a[x] === undefined || a[y] === undefined || a[x] !== a[y]) out.push({ kind: 'together', guests: [x, y] });
+  }
+  for (const [x, y] of problem.apart) {
+    if (a[x] !== undefined && a[x] === a[y]) out.push({ kind: 'apart', guests: [x, y], tableId: a[x] });
+  }
+  for (const t of problem.tables) {
+    const at = problem.guests.filter((g) => a[g.id] === t.id).map((g) => g.id);
+    if (at.length > t.seats) out.push({ kind: 'capacity', guests: at, tableId: t.id });
+  }
+  for (const [g, t] of Object.entries(problem.locked ?? {})) {
+    if (a[g] !== t) out.push({ kind: 'locked', guests: [g], tableId: t });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Modellen: grupper (union-find over "sammen") tildeles borde.
+
+type Constraint =
+  | { type: 'together'; a: string; b: string }
+  | { type: 'apart'; a: string; b: string }
+  | { type: 'lock'; g: string; t: string };
+
+interface Model {
+  guestIds: string[];
+  gIndex: Map<string, number>;
+  tables: Table[];
+  tIndex: Map<string, number>;
+  together: [number, number][];
+  apart: [number, number][];
+  locks: [number, number][]; // guest -> table
+}
+
+function buildModel(p: Problem, cons: Constraint[]): Model {
+  const guestIds = p.guests.map((g) => g.id);
+  const gIndex = new Map<string, number>();
+  guestIds.forEach((id, i) => gIndex.set(id, i));
+  const tIndex = new Map<string, number>();
+  p.tables.forEach((t, i) => tIndex.set(t.id, i));
+  const m: Model = { guestIds, gIndex, tables: p.tables, tIndex, together: [], apart: [], locks: [] };
+  for (const c of cons) {
+    if (c.type === 'lock') {
+      const g = gIndex.get(c.g);
+      const t = tIndex.get(c.t);
+      if (g !== undefined && t !== undefined) m.locks.push([g, t]);
+    } else {
+      const a = gIndex.get(c.a);
+      const b = gIndex.get(c.b);
+      if (a === undefined || b === undefined || a === b) continue;
+      (c.type === 'together' ? m.together : m.apart).push([a, b]);
+    }
+  }
+  return m;
+}
+
+function constraintsOf(p: Problem): Constraint[] {
+  const out: Constraint[] = [];
+  for (const [a, b] of p.together) out.push({ type: 'together', a, b });
+  for (const [a, b] of p.apart) out.push({ type: 'apart', a, b });
+  for (const [g, t] of Object.entries(p.locked ?? {})) out.push({ type: 'lock', g, t });
+  return out;
+}
+
+class UnionFind {
+  parent: number[];
+  constructor(n: number) {
+    this.parent = Array.from({ length: n }, (_, i) => i);
+  }
+  find(x: number): number {
+    let r = x;
+    while (this.parent[r] !== r) r = this.parent[r]!;
+    let c = x;
+    while (this.parent[c] !== r) {
+      const n = this.parent[c]!;
+      this.parent[c] = r;
+      c = n;
+    }
+    return r;
+  }
+  union(a: number, b: number): void {
+    const ra = this.find(a);
+    const rb = this.find(b);
+    if (ra !== rb) this.parent[rb] = ra;
+  }
+}
+
+interface Groups {
+  groupOf: number[]; // guest -> group
+  members: number[][]; // group -> guests
+}
+
+function makeGroups(m: Model): Groups {
+  const n = m.guestIds.length;
+  const uf = new UnionFind(n);
+  for (const [a, b] of m.together) uf.union(a, b);
+  const rootToGroup = new Map<number, number>();
+  const groupOf: number[] = new Array<number>(n).fill(0);
+  const members: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const r = uf.find(i);
+    let g = rootToGroup.get(r);
+    if (g === undefined) {
+      g = members.length;
+      rootToGroup.set(r, g);
+      members.push([]);
+    }
+    groupOf[i] = g;
+    members[g]!.push(i);
+  }
+  return { groupOf, members };
+}
+
+/** Korteste vej mellem a og b i "sammen"-grafen (inklusive a og b). */
+function togetherPath(m: Model, a: number, b: number): number[] {
+  const adj = new Map<number, number[]>();
+  for (const [x, y] of m.together) {
+    if (!adj.has(x)) adj.set(x, []);
+    if (!adj.has(y)) adj.set(y, []);
+    adj.get(x)!.push(y);
+    adj.get(y)!.push(x);
+  }
+  const prev = new Map<number, number>([[a, a]]);
+  const queue = [a];
+  while (queue.length) {
+    const x = queue.shift()!;
+    if (x === b) break;
+    for (const y of adj.get(x) ?? []) {
+      if (!prev.has(y)) {
+        prev.set(y, x);
+        queue.push(y);
+      }
+    }
+  }
+  if (!prev.has(b)) return [a, b];
+  const path = [b];
+  let c = b;
+  while (c !== a) {
+    c = prev.get(c)!;
+    path.push(c);
+  }
+  return path.reverse();
+}
+
+// ---------------------------------------------------------------------------
+// Søgning: backtracking over grupper med MRV, forward checking og genstarter.
+
+type SearchOutcome = { status: 'ok'; tableOfGroup: number[] } | { status: 'infeasible' } | { status: 'unknown' };
+
+interface GroupProblem {
+  G: number;
+  T: number;
+  size: number[];
+  conflicts: number[][]; // group -> conflicting groups
+  lock: number[]; // group -> table or -1
+  seats: number[];
+}
+
+/** Bygger gruppeproblemet. Returnerer null, hvis det er åbenlyst umuligt (apart i gruppe, låse i strid). */
+function groupProblem(m: Model, gr: Groups): GroupProblem | null {
+  const G = gr.members.length;
+  const T = m.tables.length;
+  const size = gr.members.map((x) => x.length);
+  const conflictSets: Set<number>[] = Array.from({ length: G }, () => new Set<number>());
+  for (const [a, b] of m.apart) {
+    const ga = gr.groupOf[a]!;
+    const gb = gr.groupOf[b]!;
+    if (ga === gb) return null;
+    conflictSets[ga]!.add(gb);
+    conflictSets[gb]!.add(ga);
+  }
+  const lock = new Array<number>(G).fill(-1);
+  for (const [g, t] of m.locks) {
+    const grp = gr.groupOf[g]!;
+    if (lock[grp] !== -1 && lock[grp] !== t) return null;
+    lock[grp] = t;
+  }
+  return { G, T, size, conflicts: conflictSets.map((s) => [...s]), lock, seats: m.tables.map((t) => t.seats) };
+}
+
+function search(gp: GroupProblem, deadline: number, seed: number): SearchOutcome {
+  const { G, T, size, conflicts, lock, seats } = gp;
+  const total = size.reduce((s, x) => s + x, 0);
+  if (total > seats.reduce((s, x) => s + x, 0)) return { status: 'infeasible' };
+  for (let g = 0; g < G; g++) {
+    if (lock[g]! >= 0) {
+      if (size[g]! > seats[lock[g]!]!) return { status: 'infeasible' };
+    } else if (!seats.some((s) => s >= size[g]!)) return { status: 'infeasible' };
+  }
+
+  const random = rng(seed);
+  let attempt = 0;
+  let limit = 400;
+  for (;;) {
+    if (now() > deadline) return { status: 'unknown' };
+    const res = dfsRun(gp, deadline, limit, random, attempt % 2 === 1);
+    if (res.status === 'ok' || res.status === 'infeasible') return res;
+    if (res.status === 'timeout') return { status: 'unknown' };
+    attempt++;
+    limit = Math.min(limit * 2, 2_000_000);
+  }
+
+  function dfsRun(
+    p: GroupProblem,
+    dl: number,
+    nodeLimit: number,
+    rand: () => number,
+    bestFit: boolean,
+  ): { status: 'ok'; tableOfGroup: number[] } | { status: 'infeasible' } | { status: 'limit' } | { status: 'timeout' } {
+    void p;
+    const cap = seats.slice();
+    const used = new Array<number>(T).fill(0); // antal grupper ved bordet
+    const tableOf = new Array<number>(G).fill(-1);
+    const cnt = new Int32Array(T * G); // cnt[t*G+g] = antal grupper ved t i konflikt med g
+    const prio = Array.from({ length: T }, () => rand());
+    const tie = Array.from({ length: G }, () => rand());
+    let nodes = 0;
+    let hitLimit = false;
+    let timedOut = false;
+
+    const place = (g: number, t: number) => {
+      tableOf[g] = t;
+      cap[t]! -= size[g]!;
+      used[t]!++;
+      for (const h of conflicts[g]!) cnt[t * G + h]!++;
+    };
+    const unplace = (g: number, t: number) => {
+      tableOf[g] = -1;
+      cap[t]! += size[g]!;
+      used[t]!--;
+      for (const h of conflicts[g]!) cnt[t * G + h]!--;
+    };
+    const ok = (g: number, t: number) =>
+      cap[t]! >= size[g]! && cnt[t * G + g] === 0 && (lock[g] === -1 || lock[g] === t);
+
+    // Låste grupper først.
+    for (let g = 0; g < G; g++) {
+      if (lock[g]! >= 0) {
+        if (!ok(g, lock[g]!)) return { status: 'infeasible' };
+        place(g, lock[g]!);
+      }
+    }
+    let remaining = 0;
+    for (let g = 0; g < G; g++) if (tableOf[g] === -1) remaining++;
+
+    const rec = (left: number): boolean => {
+      if (left === 0) return true;
+      if (++nodes > nodeLimit) {
+        hitLimit = true;
+        return false;
+      }
+      if ((nodes & 1023) === 0 && now() > dl) {
+        timedOut = true;
+        return false;
+      }
+      // Spild-grænse: pladser, som ingen tilbageværende gruppe kan bruge.
+      let minSize = Infinity;
+      let need = 0;
+      for (let g = 0; g < G; g++) {
+        if (tableOf[g] === -1) {
+          need += size[g]!;
+          if (size[g]! < minSize) minSize = size[g]!;
+        }
+      }
+      let usable = 0;
+      for (let t = 0; t < T; t++) if (cap[t]! >= minSize) usable += cap[t]!;
+      if (usable < need) return false;
+
+      // MRV: gruppen med færrest mulige borde.
+      let best = -1;
+      let bestCount = Infinity;
+      for (let g = 0; g < G; g++) {
+        if (tableOf[g] !== -1) continue;
+        let c = 0;
+        for (let t = 0; t < T; t++) if (ok(g, t)) c++;
+        if (c === 0) return false;
+        if (
+          best === -1 ||
+          c < bestCount ||
+          (c === bestCount &&
+            (size[g]! > size[best]! ||
+              (size[g] === size[best] &&
+                (conflicts[g]!.length > conflicts[best]!.length ||
+                  (conflicts[g]!.length === conflicts[best]!.length && tie[g]! < tie[best]!)))))
+        ) {
+          best = g;
+          bestCount = c;
+        }
+      }
+      const g = best;
+      const options: number[] = [];
+      const seenEmpty = new Set<number>();
+      for (let t = 0; t < T; t++) {
+        if (!ok(g, t)) continue;
+        if (used[t] === 0) {
+          // Tomme borde med samme antal pladser er ens: prøv kun ét.
+          if (seenEmpty.has(cap[t]!)) continue;
+          seenEmpty.add(cap[t]!);
+        }
+        options.push(t);
+      }
+      if (bestFit) options.sort((a, b) => cap[a]! - cap[b]! || prio[a]! - prio[b]!);
+      else options.sort((a, b) => prio[a]! - prio[b]!);
+      for (const t of options) {
+        place(g, t);
+        if (rec(left - 1)) return true;
+        unplace(g, t);
+        if (hitLimit || timedOut) return false;
+      }
+      return false;
+    };
+
+    if (rec(remaining)) return { status: 'ok', tableOfGroup: tableOf.slice() };
+    if (timedOut) return { status: 'timeout' };
+    if (hitLimit) return { status: 'limit' };
+    return { status: 'infeasible' };
+  }
+}
+
+type Feasibility = { status: 'ok'; m: Model; gr: Groups; gp: GroupProblem; tableOfGroup: number[] } | { status: 'infeasible' } | { status: 'unknown' };
+
+function feasible(p: Problem, cons: Constraint[], deadline: number, seed: number): Feasibility {
+  const m = buildModel(p, cons);
+  const gr = makeGroups(m);
+  const gp = groupProblem(m, gr);
+  if (!gp) return { status: 'infeasible' };
+  const r = search(gp, deadline, seed);
+  if (r.status === 'ok') return { status: 'ok', m, gr, gp, tableOfGroup: r.tableOfGroup };
+  return r;
+}
+
+// ---------------------------------------------------------------------------
+// Ønsker: lokal søgning (simulated annealing) over flyt og byt af grupper.
+
+function improveWishes(
+  gp: GroupProblem,
+  gr: Groups,
+  m: Model,
+  wishes: [number, number][],
+  tableOf: number[],
+  deadline: number,
+  seed: number,
+): number[] {
+  const { G, T, size, conflicts, lock, seats } = gp;
+  // Vægte mellem grupper.
+  const w = new Map<number, Map<number, number>>();
+  let maxScore = 0;
+  const addW = (a: number, b: number) => {
+    if (!w.has(a)) w.set(a, new Map());
+    w.get(a)!.set(b, (w.get(a)!.get(b) ?? 0) + 1);
+  };
+  for (const [x, y] of wishes) {
+    const a = gr.groupOf[x]!;
+    const b = gr.groupOf[y]!;
+    if (a !== b) {
+      addW(a, b);
+      addW(b, a);
+      maxScore++;
+    }
+  }
+  if (maxScore === 0) return tableOf;
+  void m;
+  const cur = tableOf.slice();
+  const cap = seats.slice();
+  for (let g = 0; g < G; g++) cap[cur[g]!]! -= size[g]!;
+  const cnt = new Int32Array(T * G);
+  for (let g = 0; g < G; g++) for (const h of conflicts[g]!) cnt[cur[g]! * G + h]!++;
+  const wishAt = (g: number, t: number, exclude = -1): number => {
+    let s = 0;
+    const mg = w.get(g);
+    if (!mg) return 0;
+    for (const [h, k] of mg) if (h !== exclude && cur[h] === t) s += k;
+    return s;
+  };
+  let score = 0;
+  for (let g = 0; g < G; g++) score += wishAt(g, cur[g]!);
+  score /= 2;
+  let best = cur.slice();
+  let bestScore = score;
+  if (score === maxScore) return best;
+
+  const movable: number[] = [];
+  for (let g = 0; g < G; g++) if (lock[g] === -1) movable.push(g);
+  if (movable.length === 0) return best;
+  const random = rng(seed ^ 0x9e3779b9);
+  const conflictsWith = (g: number, t: number, ignore: number): boolean => {
+    // ignorer konflikt fra gruppen `ignore` (som byttes væk)
+    let c = cnt[t * G + g]!;
+    if (ignore >= 0 && cur[ignore] === t && conflicts[ignore]!.includes(g)) c--;
+    return c > 0;
+  };
+  const move = (g: number, t: number) => {
+    const f = cur[g]!;
+    for (const h of conflicts[g]!) {
+      cnt[f * G + h]!--;
+      cnt[t * G + h]!++;
+    }
+    cap[f]! += size[g]!;
+    cap[t]! -= size[g]!;
+    cur[g] = t;
+  };
+
+  const iterations = 60_000;
+  let temp = 1.0;
+  for (let it = 0; it < iterations; it++) {
+    if ((it & 1023) === 0) {
+      if (now() > deadline) break;
+      temp = Math.max(0.02, 1.0 * (1 - it / iterations));
+    }
+    const g = movable[Math.floor(random() * movable.length)]!;
+    const from = cur[g]!;
+    if (random() < 0.5) {
+      const t = Math.floor(random() * T);
+      if (t === from || cap[t]! < size[g]! || cnt[t * G + g]! > 0) continue;
+      const delta = wishAt(g, t) - wishAt(g, from);
+      if (delta >= 0 || random() < Math.exp(delta / temp)) {
+        move(g, t);
+        score += delta;
+      }
+    } else {
+      const h = movable[Math.floor(random() * movable.length)]!;
+      const to = cur[h]!;
+      if (to === from) continue;
+      if (cap[to]! + size[h]! < size[g]! || cap[from]! + size[g]! < size[h]!) continue;
+      if (conflictsWith(g, to, h) || conflictsWith(h, from, g)) continue;
+      const wgh = w.get(g)?.get(h) ?? 0;
+      const delta = wishAt(g, to, h) - wishAt(g, from, h) + wishAt(h, from, g) - wishAt(h, to, g);
+      if (delta >= 0 || random() < Math.exp(delta / temp)) {
+        move(g, to);
+        move(h, from);
+        score += delta;
+        void wgh;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = cur.slice();
+      if (bestScore === maxScore) break;
+    }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------
+// Forklaring af umulige planer.
+
+function nameOf(p: Problem): (id: string) => string {
+  const map = new Map(p.guests.map((g) => [g.id, g.name]));
+  return (id) => map.get(id) ?? id;
+}
+
+function joinDa(xs: string[]): string {
+  if (xs.length <= 1) return xs.join('');
+  return `${xs.slice(0, -1).join(', ')} og ${xs[xs.length - 1]}`;
+}
+
+function describe(p: Problem, c: Constraint): string {
+  const n = nameOf(p);
+  const tName = (id: string) => {
+    const i = p.tables.findIndex((t) => t.id === id);
+    return i >= 0 ? `bord ${i + 1}` : id;
+  };
+  if (c.type === 'together') return `${n(c.a)} og ${n(c.b)} skal sidde sammen`;
+  if (c.type === 'apart') return `${n(c.a)} og ${n(c.b)} må ikke sidde sammen`;
+  return `${n(c.g)} er låst til ${tName(c.t)}`;
+}
+
+function guestsOf(cons: Constraint[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (x: string) => {
+    if (!seen.has(x)) {
+      seen.add(x);
+      out.push(x);
+    }
+  };
+  for (const c of cons) {
+    if (c.type === 'lock') add(c.g);
+    else {
+      add(c.a);
+      add(c.b);
+    }
+  }
+  return out;
+}
+
+/** Strukturelle konflikter, som kan ses uden søgning. */
+function structuralConflicts(p: Problem, cons: Constraint[]): Conflict[] {
+  const m = buildModel(p, cons);
+  const gr = makeGroups(m);
+  const n = nameOf(p);
+  const ids = (xs: number[]) => xs.map((i) => m.guestIds[i]!);
+  const names = (xs: number[]) => xs.map((i) => n(m.guestIds[i]!));
+  const out: Conflict[] = [];
+  const maxSeats = Math.max(0, ...m.tables.map((t) => t.seats));
+
+  // "Ikke sammen" inde i en sammen-gruppe.
+  for (const [a, b] of m.apart) {
+    if (gr.groupOf[a] !== gr.groupOf[b]) continue;
+    const path = togetherPath(m, a, b);
+    const steps: string[] = [];
+    for (let i = 0; i + 1 < path.length; i++) steps.push(`${n(m.guestIds[path[i]!]!)} og ${n(m.guestIds[path[i + 1]!]!)} skal sidde sammen`);
+    out.push({
+      kind: 'together-apart',
+      guests: ids(path),
+      message: `${steps.join(', ')}, men ${n(m.guestIds[a]!)} og ${n(m.guestIds[b]!)} må ikke sidde sammen.`,
+    });
+  }
+
+  // Grupper større end største bord.
+  for (const mem of gr.members) {
+    if (mem.length > maxSeats && mem.length > 1) {
+      out.push({
+        kind: 'group-too-large',
+        guests: ids(mem),
+        message: `${joinDa(names(mem))} skal sidde sammen, men det er ${mem.length} gæster, og det største bord har ${maxSeats} pladser.`,
+      });
+    }
+  }
+
+  // Låse i strid inde i en gruppe, eller låst gruppe for stor til sit bord.
+  const tName = (t: number) => `bord ${t + 1}`;
+  const lockOfGroup = new Map<number, [number, number]>(); // group -> [guest, table]
+  for (const [g, t] of m.locks) {
+    const grp = gr.groupOf[g]!;
+    const prev = lockOfGroup.get(grp);
+    if (prev && prev[1] !== t) {
+      const path = togetherPath(m, prev[0], g);
+      out.push({
+        kind: 'locked',
+        guests: ids(path),
+        message: `${joinDa(names(path))} skal sidde sammen, men ${n(m.guestIds[prev[0]]!)} er låst til ${tName(prev[1])} og ${n(m.guestIds[g]!)} til ${tName(t)}.`,
+      });
+    } else if (!prev) lockOfGroup.set(grp, [g, t]);
+  }
+  for (const [grp, [, t]] of lockOfGroup) {
+    const mem = gr.members[grp]!;
+    const seats = m.tables[t]!.seats;
+    if (mem.length > seats && mem.length <= maxSeats) {
+      out.push({
+        kind: 'locked',
+        guests: ids(mem),
+        message: `${joinDa(names(mem))} skal sidde ved ${tName(t)}, men der er kun ${seats} pladser.`,
+      });
+    }
+  }
+  return out;
+}
+
+/** Deletion filter: fjern krav ét ad gangen, så længe resten stadig er umuligt. */
+function minimalConflict(p: Problem, cons: Constraint[], deadline: number): Constraint[] {
+  let core = cons.slice();
+  // Først: hvis alle "ikke sammen"/låse kan fjernes i ét hug, gør det (hurtigt for store problemer).
+  for (const type of ['lock', 'apart', 'together'] as const) {
+    if (now() > deadline) break;
+    const without = core.filter((c) => c.type !== type);
+    if (without.length === core.length) continue;
+    const step = Math.min(200, Math.max(20, (deadline - now()) / 4));
+    if (feasible(p, without, Math.min(deadline, now() + step), 1).status === 'infeasible') core = without;
+  }
+  for (let i = core.length - 1; i >= 0; i--) {
+    if (now() > deadline) break;
+    const without = core.slice(0, i).concat(core.slice(i + 1));
+    const step = Math.min(100, Math.max(10, (deadline - now()) / Math.max(1, i + 1)));
+    if (feasible(p, without, Math.min(deadline, now() + step), 1).status === 'infeasible') core = without;
+  }
+  return core;
+}
+
+// ---------------------------------------------------------------------------
+// solve
+
+export function solve(problem: Problem): SolveResult {
+  const start = now();
+  const limit = problem.timeLimitMs ?? DEFAULT_TIME_LIMIT_MS;
+  const deadline = start + limit;
+  const seed = problem.seed ?? 1;
+  const totalSeats = problem.tables.reduce((s, t) => s + Math.max(0, t.seats), 0);
+  const nGuests = problem.guests.length;
+
+  if (nGuests > totalSeats) {
+    return {
+      ok: false,
+      conflicts: [
+        {
+          kind: 'capacity',
+          guests: [],
+          message:
+            problem.tables.length === 0
+              ? `${nGuests} gæster, men ingen borde (0 pladser).`
+              : `${nGuests} gæster, men kun ${totalSeats} pladser.`,
+        },
+      ],
+    };
+  }
+
+  const cons = constraintsOf(problem);
+  const structural = structuralConflicts(problem, cons);
+  if (structural.length > 0) return { ok: false, conflicts: structural };
+
+  const searchDeadline = start + limit * 0.6;
+  const f = feasible(problem, cons, searchDeadline, seed);
+  if (f.status === 'ok') {
+    const { m, gr, gp } = f;
+    let tableOfGroup = f.tableOfGroup;
+    const wishes: [number, number][] = [];
+    for (const [x, y] of problem.wishes ?? []) {
+      const a = m.gIndex.get(x);
+      const b = m.gIndex.get(y);
+      if (a !== undefined && b !== undefined) wishes.push([a, b]);
+    }
+    if (wishes.length) tableOfGroup = improveWishes(gp, gr, m, wishes, tableOfGroup, deadline, seed);
+    const assignment: Assignment = {};
+    m.guestIds.forEach((id, i) => {
+      assignment[id] = m.tables[tableOfGroup[gr.groupOf[i]!]!]!.id;
+    });
+    const wishesMet = (problem.wishes ?? []).filter(([x, y]) => assignment[x] !== undefined && assignment[x] === assignment[y]).length;
+    return { ok: true, assignment, wishesMet, wishesTotal: problem.wishes?.length ?? 0 };
+  }
+
+  if (f.status === 'unknown') {
+    return {
+      ok: false,
+      conflicts: [
+        {
+          kind: 'unsatisfiable',
+          guests: [],
+          message: 'Der blev ikke fundet en plan inden for tidsgrænsen. Prøv at fjerne et krav eller tilføje en plads.',
+        },
+      ],
+    };
+  }
+
+  const core = minimalConflict(problem, cons, deadline);
+  const guests = guestsOf(core);
+  const text = core.length
+    ? `Disse krav kan ikke opfyldes samtidig med bordenes pladser: ${core.map((c) => describe(problem, c)).join('; ')}.`
+    : 'Gæsterne kan ikke fordeles på bordene.';
+  return { ok: false, conflicts: [{ kind: core.some((c) => c.type === 'lock') ? 'locked' : 'unsatisfiable', guests, message: text }] };
+}
