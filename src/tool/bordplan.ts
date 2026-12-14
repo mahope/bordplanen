@@ -629,6 +629,11 @@ function exactWishes(
   let stop = false;
   const rec = (i: number): void => {
     if (stop) return;
+    // Tæl hvert kald (også blade og afskårne grene), så tids- og knudegrænsen faktisk holder.
+    if ((++nodes & 255) === 0 && (now() > deadline || nodes > 3_000_000)) {
+      stop = true;
+      return;
+    }
     if (i === order.length) {
       if (score > bestScore) {
         bestScore = score;
@@ -638,10 +643,6 @@ function exactWishes(
       return;
     }
     if (score + rest[i]! <= bestScore) return;
-    if ((++nodes & 1023) === 0 && (now() > deadline || nodes > 3_000_000)) {
-      stop = true;
-      return;
-    }
     // Kapacitetsgrænse: de resterende grupper skal kunne være der.
     let need = 0;
     for (let j = i; j < order.length; j++) need += size[order[j]!]!;
@@ -780,8 +781,12 @@ function structuralConflicts(p: Problem, cons: Constraint[]): Conflict[] {
   return out;
 }
 
-/** Deletion filter: fjern krav ét ad gangen, så længe resten stadig er umuligt. */
-function minimalConflict(p: Problem, cons: Constraint[], deadline: number): Constraint[] {
+/**
+ * Deletion filter: fjern krav ét ad gangen, så længe resten stadig er umuligt. Med `strict = false`
+ * beholdes et krav kun, hvis en plan kan findes uden det, så også uafklarede tilfælde indsnævres.
+ */
+function minimalConflict(p: Problem, cons: Constraint[], deadline: number, strict = true): Constraint[] {
+  const stillBad = (st: Feasibility['status']) => (strict ? st === 'infeasible' : st !== 'ok');
   let core = cons.slice();
   // Først: hvis alle "ikke sammen"/låse kan fjernes i ét hug, gør det (hurtigt for store problemer).
   for (const type of ['lock', 'apart', 'together'] as const) {
@@ -789,13 +794,13 @@ function minimalConflict(p: Problem, cons: Constraint[], deadline: number): Cons
     const without = core.filter((c) => c.type !== type);
     if (without.length === core.length) continue;
     const step = Math.min(200, Math.max(20, (deadline - now()) / 4));
-    if (feasible(p, without, Math.min(deadline, now() + step), 1).status === 'infeasible') core = without;
+    if (stillBad(feasible(p, without, Math.min(deadline, now() + step), 1).status)) core = without;
   }
   for (let i = core.length - 1; i >= 0; i--) {
     if (now() > deadline) break;
     const without = core.slice(0, i).concat(core.slice(i + 1));
     const step = Math.min(100, Math.max(10, (deadline - now()) / Math.max(1, i + 1)));
-    if (feasible(p, without, Math.min(deadline, now() + step), 1).status === 'infeasible') core = without;
+    if (stillBad(feasible(p, without, Math.min(deadline, now() + step), 1).status)) core = without;
   }
   return core;
 }
@@ -834,7 +839,7 @@ export function solve(problem: Problem): SolveResult {
   const searchDeadline = start + limit * 0.6;
   let f = feasible(problem, cons, searchDeadline, seed);
   // Brug resten af tiden på et nyt forsøg, før vi giver op.
-  if (f.status === 'unknown') f = feasible(problem, cons, deadline, seed + 1);
+  if (f.status === 'unknown') f = feasible(problem, cons, start + limit * 0.85, seed + 1);
   if (f.status === 'ok') {
     const { m, gr, gp } = f;
     let tableOfGroup = f.tableOfGroup;
@@ -854,16 +859,17 @@ export function solve(problem: Problem): SolveResult {
   }
 
   if (f.status === 'unknown') {
-    // Vis hvilke krav der er i spil, så brugeren kan se, hvad der skal løsnes.
-    const shown = cons.slice(0, 12).map((c) => describe(problem, c));
-    const more = cons.length > shown.length ? ` og ${cons.length - shown.length} krav mere` : '';
+    // Indsnævr til de krav, der ikke kan undværes, før en plan kan findes, så brugeren ser, hvad der skal løsnes.
+    const suspect = minimalConflict(problem, cons, deadline, false);
+    const shown = suspect.slice(0, 12).map((c) => describe(problem, c));
+    const more = suspect.length > shown.length ? ` og ${suspect.length - shown.length} krav mere` : '';
     return {
       ok: false,
       conflicts: [
         {
-          kind: cons.some((c) => c.type === 'lock') ? 'locked' : 'unsatisfiable',
-          guests: guestsOf(cons),
-          message: cons.length
+          kind: suspect.some((c) => c.type === 'lock') ? 'locked' : 'unsatisfiable',
+          guests: guestsOf(suspect),
+          message: suspect.length
             ? `Der blev ikke fundet en plan inden for tidsgrænsen, der holder disse krav samtidig: ${shown.join('; ')}${more}. Prøv at fjerne et af dem eller tilføje en plads.`
             : 'Der blev ikke fundet en plan inden for tidsgrænsen. Prøv at tilføje en plads.',
         },

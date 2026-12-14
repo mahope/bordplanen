@@ -1,7 +1,7 @@
 // Bordplanen, der løser sig selv. Alt bor i hukommelsen; løseren kører i en Web Worker.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { useLang } from '../shipbymorning/Frame';
-import { checkPlan, parseGuestList, type Assignment, type Conflict, type Guest, type Pair, type Problem, type Shape, type Table } from './bordplan';
+import { checkPlan, parseGuestList, type Assignment, type Conflict, type Guest, type Pair, type Problem, type Shape, type SolveResult, type Table } from './bordplan';
 import { FLAGS } from './flags';
 import { SEAT_H, SEAT_W, tableLayout } from './layout';
 import { downloadPng, drawPlan } from './png';
@@ -180,6 +180,30 @@ function placements(plan: Plan | null): Map<string, { tid: string; idx: number }
   return m;
 }
 
+const CONFLICT_KINDS: readonly string[] = ['capacity', 'group-too-large', 'together-apart', 'locked', 'unsatisfiable'];
+
+/** Et svar fra workeren bruges kun, hvis det har den forventede form; ellers vises en fejl i stedet for et nedbrud. */
+function isValidResult(r: unknown): r is SolveResult {
+  if (!r || typeof r !== 'object') return false;
+  const o = r as { ok?: unknown; assignment?: unknown; conflicts?: unknown };
+  if (o.ok === true) {
+    const a = o.assignment;
+    return !!a && typeof a === 'object' && !Array.isArray(a) && Object.values(a).every((v) => typeof v === 'string');
+  }
+  if (o.ok !== false || !Array.isArray(o.conflicts)) return false;
+  return o.conflicts.every((c: unknown) => {
+    const k = c as { kind?: unknown; guests?: unknown; message?: unknown } | null;
+    return (
+      !!k &&
+      typeof k.kind === 'string' &&
+      CONFLICT_KINDS.includes(k.kind) &&
+      typeof k.message === 'string' &&
+      Array.isArray(k.guests) &&
+      k.guests.every((g) => typeof g === 'string')
+    );
+  });
+}
+
 function LockIcon({ closed }: { closed: boolean }) {
   return (
     <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -189,8 +213,8 @@ function LockIcon({ closed }: { closed: boolean }) {
   );
 }
 
-// Mindste skalering af en bordtegning; 13 px navne bliver ikke mindre end ca. 10 px. Bredere borde scrolles.
-const MIN_SCALE = 0.75;
+// Mindste skalering af en bordtegning; 13 px navne bliver ikke mindre end ca. 12 px. Bredere borde scrolles.
+const MIN_SCALE = 0.9;
 
 /** Skalerer en bordtegning ned, så den passer i bredden (fx på mobil), uden at navnene bliver ulæselige. */
 function FitBox({ width, height, children }: { width: number; height: number; children: ReactNode }) {
@@ -245,6 +269,11 @@ export function Tool() {
   const suppressClick = useRef(false);
 
   useEffect(() => warmUp(), []);
+  // Ændres gæster, borde eller krav under en løsning, kasseres det forældede svar.
+  useEffect(() => {
+    request.current++;
+    setStatus((st) => (st?.state === 'solving' ? null : st));
+  }, [guests, tables, rules]);
 
   const nameById = useMemo(() => new Map(guests.map((g) => [g.id, g.name])), [guests]);
   const name = useCallback((id: string) => nameById.get(id) ?? '?', [nameById]);
@@ -326,7 +355,7 @@ export function Tool() {
   }, [where, nameById]);
 
   const hasPlan = doc.plan !== null && Object.keys(assignment).length > 0;
-  const violations = hasPlan
+  const violations = doc.plan !== null
     ? checkPlan({ guests, tables, together, apart }, assignment).filter((v) => v.kind === 'together' || v.kind === 'apart' || v.kind === 'locked')
     : [];
   const wishesMet = wishes.filter(([x, y]) => assignment[x] !== undefined && assignment[x] === assignment[y]).length;
@@ -361,14 +390,25 @@ export function Tool() {
         if (from && fromRow) fromRow[from.idx] = target;
         else if (target) {
           // Gæsten kom fra "Ikke placeret": den fortrængte gæst får den første ledige plads, ellers afvises flytningen.
-          const free = Object.entries(plan).find(([, xs]) => xs.includes(null));
-          if (!free) return null;
-          free[1][free[1].indexOf(null)] = target;
+          let placed = false;
+          for (const t of tables) {
+            const xs = plan[t.id] ?? (plan[t.id] = []);
+            for (let k = 0; k < t.seats && !placed; k++) {
+              if (k === idx && t.id === tid) continue;
+              if (xs[k] === null || xs[k] === undefined) {
+                while (xs.length <= k) xs.push(null);
+                xs[k] = target;
+                placed = true;
+              }
+            }
+            if (placed) break;
+          }
+          if (!placed) return null;
         }
         return { plan, locked: d.locked };
       });
     },
-    [commit],
+    [commit, tables],
   );
 
   const toggleLock = (guest: string) => {
@@ -418,13 +458,14 @@ export function Tool() {
     const problem: Problem = { guests, tables, together, apart, wishes, locked, seed };
     const nSeats = tables.reduce((a, t) => a + t.seats, 0);
     setStatus((st) => ({ state: 'solving', run: st?.run ?? 0, conflicts: st?.conflicts ?? [], nGuests: guests.length, nSeats }));
-    let result: Awaited<ReturnType<typeof solveAsync>>;
+    let result: SolveResult;
     try {
       result = await solveAsync(problem);
     } catch {
       result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
     }
     if (id !== request.current) return;
+    if (!isValidResult(result)) result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
     if (result.ok) {
       commit((d) => {
         const prevPos = placements(d.plan);
@@ -559,7 +600,7 @@ export function Tool() {
     downloadPng(canvas, s.pngFile);
   };
 
-  const unplaced = hasPlan ? guests.filter((g) => !where.has(g.id) || !tables.some((t) => t.id === where.get(g.id)!.tid)) : [];
+  const unplaced = doc.plan !== null ? guests.filter((g) => !where.has(g.id) || !tables.some((t) => t.id === where.get(g.id)!.tid)) : [];
   const flagNames = (Object.keys(FLAGS) as (keyof typeof FLAGS)[]).filter((k) => FLAGS[k]).join(' ');
 
   const conflictText = (c: Conflict): string => {

@@ -13,14 +13,29 @@ const pending = new Map<number, { problem: Problem; resolve: (r: SolveResult) =>
 
 // Under `require-trusted-types-for 'script'` får Worker-konstruktøren en almindelig URL; en
 // default-policy lader kun løserens egen worker fra egen origin slippe igennem.
+const WORKER_PATH = /^(?:\/[\w.-]+)*\/solver\.worker(?:-[\w-]+)?\.(?:js|ts)$/;
+const WORKER_SEARCH = /^(?:\?worker_file&type=(?:module|classic))?$/;
+
 function installWorkerPolicy(): void {
   const tt = (globalThis as unknown as { trustedTypes?: TrustedTypesLike }).trustedTypes;
   if (!tt || typeof tt.createPolicy !== 'function') return;
   try {
     tt.createPolicy('default', {
       createScriptURL: (s) => {
-        const u = new URL(s, globalThis.location?.href);
-        if (u.origin !== globalThis.location?.origin || !/\/solver\.worker[^/]*\.[jt]s$/.test(u.pathname)) {
+        const loc = globalThis.location;
+        const u = new URL(s, loc?.href);
+        // Kun http(s) fra egen origin, uden brugerinfo eller fragment, og kun løserens egen fil
+        // (bygget: solver.worker-<hash>.js; udvikling: solver.worker.ts?worker_file&type=module).
+        if (
+          !loc ||
+          (u.protocol !== 'https:' && u.protocol !== 'http:') ||
+          u.origin !== loc.origin ||
+          u.username ||
+          u.password ||
+          u.hash ||
+          !WORKER_PATH.test(u.pathname) ||
+          !WORKER_SEARCH.test(u.search)
+        ) {
           throw new TypeError('Ugyldig worker-URL');
         }
         return u.href;
