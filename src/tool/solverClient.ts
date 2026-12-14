@@ -1,5 +1,5 @@
 // Kører løseren i en Web Worker fra egen origin. Falder tilbage til hovedtråden, hvis workeren ikke kan startes.
-import workerUrl from './solver.worker.ts?worker&url';
+import SolverWorker from './solver.worker.ts?worker';
 import { solve, type Problem, type SolveResult } from './bordplan';
 
 interface TrustedTypesLike {
@@ -11,23 +11,33 @@ let broken = false;
 let nextId = 1;
 const pending = new Map<number, { problem: Problem; resolve: (r: SolveResult) => void }>();
 
-function scriptUrl(url: string): string {
+// Under `require-trusted-types-for 'script'` får Worker-konstruktøren en almindelig URL; en
+// default-policy lader kun løserens egen worker fra egen origin slippe igennem.
+function installWorkerPolicy(): void {
   const tt = (globalThis as unknown as { trustedTypes?: TrustedTypesLike }).trustedTypes;
-  if (tt && typeof tt.createPolicy === 'function') {
-    // Kun præcis workerens egen URL fra egen origin slipper igennem policyen.
-    const expected = new URL(url, globalThis.location?.href).href;
-    const policy = tt.createPolicy('bordplan-worker', {
+  if (!tt || typeof tt.createPolicy !== 'function') return;
+  try {
+    tt.createPolicy('default', {
       createScriptURL: (s) => {
         const u = new URL(s, globalThis.location?.href);
-        if (u.href !== expected || u.origin !== globalThis.location?.origin) {
+        if (u.origin !== globalThis.location?.origin || !/\/solver\.worker[^/]*\.[jt]s$/.test(u.pathname)) {
           throw new TypeError('Ugyldig worker-URL');
         }
         return u.href;
       },
     });
-    return policy.createScriptURL(url) as string;
+  } catch {
+    // En default-policy findes allerede; så afgør den.
   }
-  return url;
+}
+
+/** Løs på hovedtråden; en fejl i løseren bliver til en forklaring i stedet for et hængende løfte. */
+function solveSafe(problem: Problem): SolveResult {
+  try {
+    return solve(problem);
+  } catch {
+    return { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: 'Løseren fejlede.' }] };
+  }
 }
 
 function failAll(): void {
@@ -36,7 +46,7 @@ function failAll(): void {
   worker = null;
   for (const [id, p] of pending) {
     pending.delete(id);
-    p.resolve(solve(p.problem));
+    p.resolve(solveSafe(p.problem));
   }
 }
 
@@ -44,7 +54,8 @@ function getWorker(): Worker | null {
   if (broken || typeof Worker === 'undefined') return null;
   if (worker) return worker;
   try {
-    worker = new Worker(scriptUrl(workerUrl), { type: 'module', name: 'bordplan' });
+    installWorkerPolicy();
+    worker = new SolverWorker({ name: 'bordplan' });
     worker.onmessage = (e: MessageEvent<unknown>) => {
       // Kun svar fra egen origin med den forventede form behandles.
       if (e.origin && e.origin !== globalThis.location?.origin) return;
@@ -56,6 +67,7 @@ function getWorker(): Worker | null {
       p.resolve(data.result as SolveResult);
     };
     worker.onerror = () => failAll();
+    worker.onmessageerror = () => failAll();
   } catch {
     broken = true;
     worker = null;
@@ -70,7 +82,7 @@ export function warmUp(): void {
 
 export function solveAsync(problem: Problem): Promise<SolveResult> {
   const w = getWorker();
-  if (!w) return Promise.resolve(solve(problem));
+  if (!w) return Promise.resolve(solveSafe(problem));
   const id = nextId++;
   return new Promise((resolve) => {
     pending.set(id, { problem, resolve });

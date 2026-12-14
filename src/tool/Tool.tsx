@@ -1,5 +1,5 @@
 // Bordplanen, der løser sig selv. Alt bor i hukommelsen; løseren kører i en Web Worker.
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { useLang } from '../shipbymorning/Frame';
 import { checkPlan, parseGuestList, type Assignment, type Conflict, type Guest, type Pair, type Problem, type Shape, type Table } from './bordplan';
 import { FLAGS } from './flags';
@@ -73,6 +73,8 @@ const text = {
     noTables: 'Opret et bord for at se planen.',
     solving: 'Finder en bordplan …',
     ok: 'Bordplanen holder alle krav.',
+    changed: 'Planen er ændret og holder ikke længere alle krav.',
+    solverFailed: 'Løseren fejlede. Prøv igen.',
     infeasible: 'Kravene kan ikke opfyldes samtidig:',
     capacity: (g: number, s: number) => `${g} gæster, men kun ${s} pladser.`,
     kindLabel: {
@@ -137,6 +139,8 @@ const text = {
     noTables: 'Add a table to see the plan.',
     solving: 'Finding a seating plan …',
     ok: 'The plan keeps every rule.',
+    changed: 'The plan has changed and no longer keeps every rule.',
+    solverFailed: 'The solver failed. Try again.',
     infeasible: 'These rules cannot all hold at once:',
     capacity: (g: number, s: number) => `${g} guests, but only ${s} seats.`,
     kindLabel: {
@@ -182,6 +186,32 @@ function LockIcon({ closed }: { closed: boolean }) {
       <rect x="3" y="7" width="10" height="7" rx="1.5" fill={closed ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.5" />
       <path d={closed ? 'M5 7V5a3 3 0 0 1 6 0v2' : 'M5 7V5a3 3 0 0 1 5.8-1'} fill="none" stroke="currentColor" strokeWidth="1.5" />
     </svg>
+  );
+}
+
+// Mindste skalering af en bordtegning; 13 px navne bliver ikke mindre end ca. 10 px. Bredere borde scrolles.
+const MIN_SCALE = 0.75;
+
+/** Skalerer en bordtegning ned, så den passer i bredden (fx på mobil), uden at navnene bliver ulæselige. */
+function FitBox({ width, height, children }: { width: number; height: number; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [avail, setAvail] = useState<number | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => setAvail(el.clientWidth));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  const k = avail !== null && avail > 0 && avail < width ? Math.max(MIN_SCALE, avail / width) : 1;
+  return (
+    <div ref={ref} className="max-w-full overflow-x-auto print:overflow-visible">
+      <div className="mx-auto" style={{ width: width * k, height: height * k }}>
+        <div className="relative origin-top-left" style={{ width, height, transform: k < 1 ? `scale(${k})` : undefined }}>
+          {children}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -235,11 +265,12 @@ export function Tool() {
   const removeGuest = (id: string) => {
     setGuests((gs) => gs.filter((g) => g.id !== id));
     setRules((rs) => rs.filter((r) => r.a !== id && r.b !== id));
-    setDoc((d) => ({
-      ...d,
-      plan: d.plan ? Object.fromEntries(Object.entries(d.plan).map(([t, xs]) => [t, xs.map((g) => (g === id ? null : g))])) : null,
-      locked: d.locked.filter((g) => g !== id),
-    }));
+    // Også fortryd-historikken, så en fortrudt plan ikke bringer en slettet gæst tilbage.
+    const strip = (x: { plan: Plan | null; locked: string[] }) => ({
+      plan: x.plan ? Object.fromEntries(Object.entries(x.plan).map(([t, xs]) => [t, xs.map((g) => (g === id ? null : g))])) : null,
+      locked: x.locked.filter((g) => g !== id),
+    });
+    setDoc((d) => ({ ...strip(d), past: d.past.map(strip), future: d.future.map(strip) }));
     if (selected === id) setSelected(null);
   };
 
@@ -252,13 +283,15 @@ export function Tool() {
   };
   const removeTable = (id: string) => {
     setTables((ts) => ts.filter((t) => t.id !== id));
-    setDoc((d) => {
-      if (!d.plan) return d;
-      const plan = { ...d.plan };
+    // Også fortryd-historikken, så en fortrudt plan ikke peger på et slettet bord.
+    const strip = (x: { plan: Plan | null; locked: string[] }) => {
+      if (!x.plan) return x;
+      const plan = { ...x.plan };
       const gone = new Set(plan[id] ?? []);
       delete plan[id];
-      return { ...d, plan, locked: d.locked.filter((g) => !gone.has(g)) };
-    });
+      return { plan, locked: x.locked.filter((g) => !gone.has(g)) };
+    };
+    setDoc((d) => ({ ...strip(d), past: d.past.map(strip), future: d.future.map(strip) }));
   };
 
   // ---------- krav
@@ -326,6 +359,12 @@ export function Tool() {
         row[idx] = guest;
         const fromRow = from ? plan[from.tid] : undefined;
         if (from && fromRow) fromRow[from.idx] = target;
+        else if (target) {
+          // Gæsten kom fra "Ikke placeret": den fortrængte gæst får den første ledige plads, ellers afvises flytningen.
+          const free = Object.entries(plan).find(([, xs]) => xs.includes(null));
+          if (!free) return null;
+          free[1][free[1].indexOf(null)] = target;
+        }
         return { plan, locked: d.locked };
       });
     },
@@ -379,7 +418,12 @@ export function Tool() {
     const problem: Problem = { guests, tables, together, apart, wishes, locked, seed };
     const nSeats = tables.reduce((a, t) => a + t.seats, 0);
     setStatus((st) => ({ state: 'solving', run: st?.run ?? 0, conflicts: st?.conflicts ?? [], nGuests: guests.length, nSeats }));
-    const result = await solveAsync(problem);
+    let result: Awaited<ReturnType<typeof solveAsync>>;
+    try {
+      result = await solveAsync(problem);
+    } catch {
+      result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
+    }
     if (id !== request.current) return;
     if (result.ok) {
       commit((d) => {
@@ -716,7 +760,7 @@ export function Tool() {
               {s.reroll}
             </button>
           )}
-          {FLAGS.undoRedo && hasPlan && (
+          {FLAGS.undoRedo && (hasPlan || doc.past.length > 0 || doc.future.length > 0) && (
             <>
               <button type="button" onClick={undo} disabled={doc.past.length === 0} className={btn}>
                 {s.undo}
@@ -740,7 +784,7 @@ export function Tool() {
 
         {status && (
           <div data-plan-status="" data-state={status.state} data-run={String(status.run)} role="status" className="space-y-2 print:hidden">
-            <p className="font-medium text-ink">{status.state === 'solving' ? s.solving : status.state === 'ok' ? s.ok : s.infeasible}</p>
+            <p className="font-medium text-ink">{status.state === 'solving' ? s.solving : status.state === 'ok' ? (violations.length > 0 || unplaced.length > 0 ? s.changed : s.ok) : s.infeasible}</p>
             {status.state === 'infeasible' && (
               <ul className="space-y-2">
                 {status.conflicts.map((c, i) => (
@@ -815,8 +859,7 @@ export function Tool() {
                       ×
                     </button>
                   </div>
-                  <div className="max-w-full overflow-x-auto print:overflow-visible">
-                    <div className="relative mx-auto" style={{ width: l.width, height: l.height }}>
+                  <FitBox width={l.width} height={l.height}>
                       {l.table.kind === 'circle' ? (
                         <div
                           aria-hidden="true"
@@ -898,8 +941,7 @@ export function Tool() {
                           </div>
                         );
                       })}
-                    </div>
-                  </div>
+                  </FitBox>
                 </div>
               );
             })}

@@ -832,7 +832,9 @@ export function solve(problem: Problem): SolveResult {
   if (structural.length > 0) return { ok: false, conflicts: structural };
 
   const searchDeadline = start + limit * 0.6;
-  const f = feasible(problem, cons, searchDeadline, seed);
+  let f = feasible(problem, cons, searchDeadline, seed);
+  // Brug resten af tiden på et nyt forsøg, før vi giver op.
+  if (f.status === 'unknown') f = feasible(problem, cons, deadline, seed + 1);
   if (f.status === 'ok') {
     const { m, gr, gp } = f;
     let tableOfGroup = f.tableOfGroup;
@@ -852,13 +854,18 @@ export function solve(problem: Problem): SolveResult {
   }
 
   if (f.status === 'unknown') {
+    // Vis hvilke krav der er i spil, så brugeren kan se, hvad der skal løsnes.
+    const shown = cons.slice(0, 12).map((c) => describe(problem, c));
+    const more = cons.length > shown.length ? ` og ${cons.length - shown.length} krav mere` : '';
     return {
       ok: false,
       conflicts: [
         {
-          kind: 'unsatisfiable',
-          guests: [],
-          message: 'Der blev ikke fundet en plan inden for tidsgrænsen. Prøv at fjerne et krav eller tilføje en plads.',
+          kind: cons.some((c) => c.type === 'lock') ? 'locked' : 'unsatisfiable',
+          guests: guestsOf(cons),
+          message: cons.length
+            ? `Der blev ikke fundet en plan inden for tidsgrænsen, der holder disse krav samtidig: ${shown.join('; ')}${more}. Prøv at fjerne et af dem eller tilføje en plads.`
+            : 'Der blev ikke fundet en plan inden for tidsgrænsen. Prøv at tilføje en plads.',
         },
       ],
     };

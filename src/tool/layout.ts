@@ -72,7 +72,14 @@ function roundLayout(n: number): TableLayout {
       best = { rx, ry, r, cost };
     }
   }
-  const b = best ?? { rx: 200, ry: 200, r: minR, cost: 0 };
+  // Ingen ellipse inden for søgefeltet: brug en cirkel, hvor nabopladser står mindst en pladsdiagonal fra
+  // hinanden. Så kan to pladsbokse aldrig overlappe, og navnene forbliver læsbare.
+  const fallback = (): { rx: number; ry: number; r: number; cost: number } => {
+    const step = Math.hypot(SEAT_W + GAP, SEAT_H + GAP);
+    const R = Math.max(SEAT_W / 2 + minR, step / (2 * Math.sin(Math.PI / Math.max(2, n))));
+    return { rx: R, ry: R, r: Math.max(minR, R - Math.hypot(SEAT_W / 2, SEAT_H / 2) - GAP), cost: 0 };
+  };
+  const b = best ?? fallback();
   const width = 2 * b.rx + SEAT_W;
   const height = 2 * b.ry + SEAT_H;
   const cx = width / 2;
