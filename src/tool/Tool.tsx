@@ -54,7 +54,7 @@ const text = {
     apart: 'Må ikke sidde sammen',
     wish: 'Sidder gerne sammen',
     addRule: 'Tilføj krav',
-    removeRule: 'Fjern krav',
+    removeRule: (t: string) => `Fjern krav: ${t}`,
     sameGuest: 'Vælg to forskellige gæster.',
     duplicate: 'Kravet findes allerede.',
     noRules: 'Ingen krav endnu.',
@@ -121,7 +121,7 @@ const text = {
     apart: 'Must not sit together',
     wish: 'Would like to sit together',
     addRule: 'Add rule',
-    removeRule: 'Remove rule',
+    removeRule: (t: string) => `Remove rule: ${t}`,
     sameGuest: 'Pick two different guests.',
     duplicate: 'That rule already exists.',
     noRules: 'No rules yet.',
@@ -817,7 +817,7 @@ export function Tool() {
                   <strong className="font-semibold">{name(r.a)}</strong> <span className="text-muted">{s.ruleText[r.kind]}</span>{' '}
                   <strong className="font-semibold">{name(r.b)}</strong>
                 </span>
-                <button type="button" aria-label={s.removeRule} onClick={() => setRules((rs) => rs.filter((x) => x.id !== r.id))} className={smallBtn}>
+                <button type="button" aria-label={s.removeRule(`${name(r.a)} ${s.ruleText[r.kind]} ${name(r.b)}`)} onClick={() => setRules((rs) => rs.filter((x) => x.id !== r.id))} className={smallBtn}>
                   ×
                 </button>
               </li>

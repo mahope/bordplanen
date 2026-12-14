@@ -2,6 +2,11 @@
 
 Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
 
+## [Unreleased]
+
+### Ændret
+- Knappen "Fjern krav" har nu et entydigt tilgængeligt navn med kravets gæster (WCAG 2.4.6).
+
 ## [0.1.0] - 2026-12-14
 
 Første version, bygget natten til 2026-12-14.
