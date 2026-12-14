@@ -783,7 +783,8 @@ function structuralConflicts(p: Problem, cons: Constraint[]): Conflict[] {
 
 /**
  * Deletion filter: fjern krav ét ad gangen, så længe resten stadig er umuligt. Med `strict = false`
- * beholdes et krav kun, hvis en plan kan findes uden det, så også uafklarede tilfælde indsnævres.
+ * beholdes et krav kun, hvis en plan kan findes uden det, så også uafklarede tilfælde indsnævres; til sidst
+ * kontrolleres, at de tilbageværende krav ikke kan holdes samtidig, så der aldrig vises en forkert delmængde.
  */
 function minimalConflict(p: Problem, cons: Constraint[], deadline: number, strict = true): Constraint[] {
   const stillBad = (st: Feasibility['status']) => (strict ? st === 'infeasible' : st !== 'ok');
@@ -802,6 +803,9 @@ function minimalConflict(p: Problem, cons: Constraint[], deadline: number, stric
     const step = Math.min(100, Math.max(10, (deadline - now()) / Math.max(1, i + 1)));
     if (stillBad(feasible(p, without, Math.min(deadline, now() + step), 1).status)) core = without;
   }
+  // Uafklaret: korte prøver kan have fjernet de egentlige syndere. Kan en plan findes med de tilbageværende
+  // krav, holder de jo samtidig; vis så alle krav i stedet for en forkert delmængde.
+  if (!strict && core.length < cons.length && feasible(p, core, now() + 100, 2).status === 'ok') return cons.slice();
   return core;
 }
 

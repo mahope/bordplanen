@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Keyboard
 import { useLang } from '../shipbymorning/Frame';
 import { checkPlan, parseGuestList, type Assignment, type Conflict, type Guest, type Pair, type Problem, type Shape, type SolveResult, type Table } from './bordplan';
 import { FLAGS } from './flags';
-import { SEAT_H, SEAT_W, tableLayout } from './layout';
+import { SEAT_H, SEAT_W, tableLayout, type TableLayout } from './layout';
 import { downloadPng, drawPlan } from './png';
 import { solveAsync, warmUp } from './solverClient';
 import './print.css';
@@ -23,7 +23,7 @@ interface Doc {
   future: { plan: Plan | null; locked: string[] }[];
 }
 interface Status {
-  state: 'solving' | 'ok' | 'infeasible';
+  state: 'solving' | 'ok' | 'infeasible' | 'stale';
   run: number;
   conflicts: Conflict[];
   nGuests: number;
@@ -72,6 +72,7 @@ const text = {
     removeTable: (n: number) => `Fjern bord ${n}`,
     noTables: 'Opret et bord for at se planen.',
     solving: 'Finder en bordplan …',
+    stale: 'Gæster, borde eller krav er ændret. Find en ny plan.',
     ok: 'Bordplanen holder alle krav.',
     changed: 'Planen er ændret og holder ikke længere alle krav.',
     solverFailed: 'Løseren fejlede. Prøv igen.',
@@ -138,6 +139,7 @@ const text = {
     removeTable: (n: number) => `Remove table ${n}`,
     noTables: 'Add a table to see the plan.',
     solving: 'Finding a seating plan …',
+    stale: 'Guests, tables or rules have changed. Find a new plan.',
     ok: 'The plan keeps every rule.',
     changed: 'The plan has changed and no longer keeps every rule.',
     solverFailed: 'The solver failed. Try again.',
@@ -183,12 +185,20 @@ function placements(plan: Plan | null): Map<string, { tid: string; idx: number }
 const CONFLICT_KINDS: readonly string[] = ['capacity', 'group-too-large', 'together-apart', 'locked', 'unsatisfiable'];
 
 /** Et svar fra workeren bruges kun, hvis det har den forventede form; ellers vises en fejl i stedet for et nedbrud. */
-function isValidResult(r: unknown): r is SolveResult {
+function isValidResult(r: unknown, guests: readonly Guest[], tables: readonly Table[]): r is SolveResult {
   if (!r || typeof r !== 'object') return false;
   const o = r as { ok?: unknown; assignment?: unknown; conflicts?: unknown };
   if (o.ok === true) {
     const a = o.assignment;
-    return !!a && typeof a === 'object' && !Array.isArray(a) && Object.values(a).every((v) => typeof v === 'string');
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return false;
+    // Hver gæst skal have et eksisterende bord, og intet bord må få flere gæster end pladser.
+    const used = new Map<string, number>(tables.map((t) => [t.id, 0]));
+    for (const g of guests) {
+      const tid: unknown = Object.hasOwn(a, g.id) ? (a as Record<string, unknown>)[g.id] : undefined;
+      if (typeof tid !== 'string' || !used.has(tid)) return false;
+      used.set(tid, used.get(tid)! + 1);
+    }
+    return tables.every((t) => used.get(t.id)! <= t.seats);
   }
   if (o.ok !== false || !Array.isArray(o.conflicts)) return false;
   return o.conflicts.every((c: unknown) => {
@@ -213,26 +223,38 @@ function LockIcon({ closed }: { closed: boolean }) {
   );
 }
 
-// Mindste skalering af en bordtegning; 13 px navne bliver ikke mindre end ca. 12 px. Bredere borde scrolles.
+// Mindste skalering af en bordtegning; 13 px navne bliver ikke mindre end ca. 12 px.
 const MIN_SCALE = 0.9;
 
-/** Skalerer en bordtegning ned, så den passer i bredden (fx på mobil), uden at navnene bliver ulæselige. */
-function FitBox({ width, height, children }: { width: number; height: number; children: ReactNode }) {
+/**
+ * Tegner et bord, så det passer i bredden (fx på mobil), uden at navnene bliver ulæselige: tegningen skaleres
+ * højst ned til MIN_SCALE, og et rundt bord, der stadig ikke kan være der, tegnes i to søjler som et langt bord.
+ */
+function FitBox({ shape, seats, children }: { shape: Shape; seats: number; children: (l: TableLayout) => ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState<number | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => setAvail(el.clientWidth));
+    // Mål bredden i rækken af borde (minus bordkortets egen kant og luft), ikke tegningens egen bredde,
+    // så valget af tegning ikke låser sig fast, når skærmen bliver bredere igen.
+    const card = el.closest('.bp-table');
+    const host = card?.parentElement ?? null;
+    const measure = () => setAvail(host && card instanceof HTMLElement ? host.clientWidth - (card.offsetWidth - el.clientWidth) : el.clientWidth);
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
+    if (host) ro.observe(host);
     return () => ro.disconnect();
   }, []);
+  const full = tableLayout(shape, seats);
+  const l = avail !== null && avail > 0 && avail < full.width * MIN_SCALE ? tableLayout('long', seats) : full;
+  const { width, height } = l;
   const k = avail !== null && avail > 0 && avail < width ? Math.max(MIN_SCALE, avail / width) : 1;
   return (
     <div ref={ref} className="max-w-full overflow-x-auto print:overflow-visible">
       <div className="mx-auto" style={{ width: width * k, height: height * k }}>
         <div className="relative origin-top-left" style={{ width, height, transform: k < 1 ? `scale(${k})` : undefined }}>
-          {children}
+          {children(l)}
         </div>
       </div>
     </div>
@@ -272,7 +294,8 @@ export function Tool() {
   // Ændres gæster, borde eller krav under en løsning, kasseres det forældede svar.
   useEffect(() => {
     request.current++;
-    setStatus((st) => (st?.state === 'solving' ? null : st));
+    // Tælleren for kørsler bevares; en igangværende eller umulig løsning markeres som forældet.
+    setStatus((st) => (st && (st.state === 'solving' || st.state === 'infeasible') ? { ...st, state: 'stale', conflicts: [] } : st));
   }, [guests, tables, rules]);
 
   const nameById = useMemo(() => new Map(guests.map((g) => [g.id, g.name])), [guests]);
@@ -372,9 +395,11 @@ export function Tool() {
   const moveGuest = useCallback(
     (guest: string, tid: string, idx: number) => {
       commit((d) => {
-        if (!d.plan || !d.plan[tid]) return null;
+        // Kun en eksisterende plads ved et eksisterende bord; et bord tilføjet efter løsningen får en tom række.
+        const table = tables.find((t) => t.id === tid);
+        if (!d.plan || !table || !Number.isInteger(idx) || idx < 0 || idx >= table.seats) return null;
         if (d.locked.includes(guest)) return null;
-        const target = d.plan[tid]![idx] ?? null;
+        const target = d.plan[tid]?.[idx] ?? null;
         if (target === guest) return null;
         if (target && d.locked.includes(target)) return null;
         const plan: Plan = Object.fromEntries(Object.entries(d.plan).map(([t, xs]) => [t, xs.slice()]));
@@ -383,7 +408,7 @@ export function Tool() {
           const i = xs.indexOf(guest);
           if (i >= 0) from = { tid: t, idx: i };
         }
-        const row = plan[tid]!;
+        const row = plan[tid] ?? (plan[tid] = []);
         while (row.length <= idx) row.push(null);
         row[idx] = guest;
         const fromRow = from ? plan[from.tid] : undefined;
@@ -465,7 +490,7 @@ export function Tool() {
       result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
     }
     if (id !== request.current) return;
-    if (!isValidResult(result)) result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
+    if (!isValidResult(result, guests, tables)) result = { ok: false, conflicts: [{ kind: 'unsatisfiable', guests: [], message: s.solverFailed }] };
     if (result.ok) {
       commit((d) => {
         const prevPos = placements(d.plan);
@@ -501,7 +526,8 @@ export function Tool() {
             .sort((a, b) => a.k - b.k || a.i - b.i);
           let j = 0;
           for (const { g } of rest) {
-            while (row[j] !== null) j++;
+            while (j < row.length && row[j] !== null) j++;
+            if (j >= row.length) break;
             row[j] = g.id;
           }
           plan[t.id] = row;
@@ -825,7 +851,7 @@ export function Tool() {
 
         {status && (
           <div data-plan-status="" data-state={status.state} data-run={String(status.run)} role="status" className="space-y-2 print:hidden">
-            <p className="font-medium text-ink">{status.state === 'solving' ? s.solving : status.state === 'ok' ? (violations.length > 0 || unplaced.length > 0 ? s.changed : s.ok) : s.infeasible}</p>
+            <p className="font-medium text-ink">{status.state === 'solving' ? s.solving : status.state === 'stale' ? s.stale : status.state === 'ok' ? (violations.length > 0 || unplaced.length > 0 ? s.changed : s.ok) : s.infeasible}</p>
             {status.state === 'infeasible' && (
               <ul className="space-y-2">
                 {status.conflicts.map((c, i) => (
@@ -888,7 +914,6 @@ export function Tool() {
         ) : (
           <div className="flex flex-wrap justify-center gap-4">
             {tables.map((t, ti) => {
-              const l = tableLayout(t.shape, t.seats);
               const row = doc.plan?.[t.id] ?? [];
               return (
                 <div key={t.id} data-table={String(ti + 1)} data-shape={t.shape} className="bp-table max-w-full rounded-lg border border-line bg-paper p-3">
@@ -900,7 +925,9 @@ export function Tool() {
                       ×
                     </button>
                   </div>
-                  <FitBox width={l.width} height={l.height}>
+                  <FitBox shape={t.shape} seats={t.seats}>
+                    {(l) => (
+                    <>
                       {l.table.kind === 'circle' ? (
                         <div
                           aria-hidden="true"
@@ -910,7 +937,7 @@ export function Tool() {
                       ) : (
                         <div
                           aria-hidden="true"
-                          className="absolute rounded-md border border-line bg-surface"
+                          className={`absolute ${t.shape === 'round' ? 'rounded-full' : 'rounded-md'} border border-line bg-surface`}
                           style={{ left: l.table.x, top: l.table.y, width: l.table.w, height: l.table.h }}
                         />
                       )}
@@ -982,6 +1009,8 @@ export function Tool() {
                           </div>
                         );
                       })}
+                    </>
+                    )}
                   </FitBox>
                 </div>
               );
