@@ -38,6 +38,8 @@ export interface Violation {
 }
 
 const DEFAULT_TIME_LIMIT_MS = 1500;
+/** Øvre grænse for den eksakte ønske-søgning efter den lokale søgning. */
+const EXACT_WISHES_MS = 400;
 
 export function parseGuestList(text: string): string[] {
   return text
@@ -467,6 +469,49 @@ function improveWishes(
     cur[g] = t;
   };
 
+  // Sekventiel flytning med delta: wishAt beregnes før flytningen, så summen er korrekt.
+  const moveD = (g: number, t: number): number => {
+    const d = wishAt(g, t) - wishAt(g, cur[g]!);
+    move(g, t);
+    return d;
+  };
+  /**
+   * Sammensat træk: g flyttes til `to`, og nok af grupperne ved `to` flyttes tilbage til g's bord,
+   * så begge borde holder. Dækker fx en gruppe på to, der bytter med to enkeltgæster ved fulde borde.
+   */
+  const compound = (g: number, to: number, temp: number): void => {
+    const from = cur[g]!;
+    const there: number[] = [];
+    for (const h of movable) if (h !== g && cur[h] === to) there.push(h);
+    for (let i = there.length - 1; i > 0; i--) {
+      const j = Math.floor(random() * (i + 1));
+      [there[i], there[j]] = [there[j]!, there[i]!];
+    }
+    const evict: number[] = [];
+    let free = cap[to]!;
+    for (const h of there) {
+      if (free >= size[g]!) break;
+      evict.push(h);
+      free += size[h]!;
+    }
+    if (free < size[g]!) return;
+    const done: [number, number][] = [];
+    let delta = 0;
+    done.push([g, from]);
+    delta += moveD(g, to);
+    for (const h of evict) {
+      done.push([h, to]);
+      delta += moveD(h, from);
+    }
+    let valid = cap[to]! >= 0 && cap[from]! >= 0 && cnt[to * G + g] === 0;
+    for (const h of evict) if (cnt[from * G + h] !== 0) valid = false;
+    if (valid && (delta >= 0 || random() < Math.exp(delta / temp))) {
+      score += delta;
+      return;
+    }
+    for (let i = done.length - 1; i >= 0; i--) move(done[i]![0], done[i]![1]);
+  };
+
   const iterations = 60_000;
   let temp = 1.0;
   for (let it = 0; it < iterations; it++) {
@@ -476,7 +521,11 @@ function improveWishes(
     }
     const g = movable[Math.floor(random() * movable.length)]!;
     const from = cur[g]!;
-    if (random() < 0.5) {
+    const kind = random();
+    if (kind < 0.3) {
+      const t = Math.floor(random() * T);
+      if (t !== from) compound(g, t, temp);
+    } else if (kind < 0.65) {
       const t = Math.floor(random() * T);
       if (t === from || cap[t]! < size[g]! || cnt[t * G + g]! > 0) continue;
       const delta = wishAt(g, t) - wishAt(g, from);
@@ -505,6 +554,123 @@ function improveWishes(
       if (bestScore === maxScore) break;
     }
   }
+  if (bestScore === maxScore) return best;
+  return exactWishes(gp, w, maxScore, best, bestScore, Math.min(deadline, now() + EXACT_WISHES_MS));
+}
+
+/**
+ * Branch and bound over grupperne med SA-resultatet som udgangspunkt. Lokal søgning kan sidde fast,
+ * når bordene er fulde, og en bedre plan kræver flere samtidige byt. Begrænset af tid og antal knuder;
+ * for små og mellemstore problemer giver den det optimale antal opfyldte ønsker.
+ */
+function exactWishes(
+  gp: GroupProblem,
+  w: Map<number, Map<number, number>>,
+  maxScore: number,
+  incumbent: number[],
+  incumbentScore: number,
+  deadline: number,
+): number[] {
+  const { G, T, size, conflicts, lock, seats } = gp;
+  let best = incumbent;
+  let bestScore = incumbentScore;
+  const tab = new Array<number>(G).fill(-1);
+  const cap = seats.slice();
+  const cnt = new Int32Array(T * G);
+  const used = new Array<number>(T).fill(0);
+  const place = (g: number, t: number) => {
+    tab[g] = t;
+    cap[t]! -= size[g]!;
+    used[t]!++;
+    for (const h of conflicts[g]!) cnt[t * G + h]!++;
+  };
+  const unplace = (g: number, t: number) => {
+    tab[g] = -1;
+    cap[t]! += size[g]!;
+    used[t]!--;
+    for (const h of conflicts[g]!) cnt[t * G + h]!--;
+  };
+  const gainAt = (g: number, t: number): number => {
+    let s = 0;
+    const mg = w.get(g);
+    if (mg) for (const [h, k] of mg) if (tab[h] === t) s += k;
+    return s;
+  };
+
+  let score = 0;
+  for (let g = 0; g < G; g++) {
+    if (lock[g]! >= 0) {
+      score += gainAt(g, lock[g]!);
+      place(g, lock[g]!);
+    }
+  }
+  const order: number[] = [];
+  for (let g = 0; g < G; g++) if (lock[g] === -1) order.push(g);
+  const deg = (g: number) => {
+    let s = 0;
+    for (const k of w.get(g)?.values() ?? []) s += k;
+    return s;
+  };
+  order.sort((a, b) => deg(b) - deg(a) || size[b]! - size[a]! || a - b);
+  // rest[i] = vægt af ønsker, hvis sidste gruppe i rækkefølgen er på position >= i.
+  const pos = new Array<number>(G).fill(-1);
+  order.forEach((g, i) => (pos[g] = i));
+  const rest = new Array<number>(order.length + 1).fill(0);
+  for (const [a, mg] of w) {
+    for (const [b, k] of mg) {
+      if (a >= b) continue;
+      const last = Math.max(pos[a]!, pos[b]!);
+      if (last >= 0) rest[last]! += k;
+    }
+  }
+  for (let i = order.length - 1; i >= 0; i--) rest[i]! += rest[i + 1]!;
+
+  let nodes = 0;
+  let stop = false;
+  const rec = (i: number): void => {
+    if (stop) return;
+    if (i === order.length) {
+      if (score > bestScore) {
+        bestScore = score;
+        best = tab.slice();
+        if (bestScore === maxScore) stop = true;
+      }
+      return;
+    }
+    if (score + rest[i]! <= bestScore) return;
+    if ((++nodes & 1023) === 0 && (now() > deadline || nodes > 3_000_000)) {
+      stop = true;
+      return;
+    }
+    // Kapacitetsgrænse: de resterende grupper skal kunne være der.
+    let need = 0;
+    for (let j = i; j < order.length; j++) need += size[order[j]!]!;
+    let free = 0;
+    for (let t = 0; t < T; t++) free += cap[t]!;
+    if (free < need) return;
+
+    const g = order[i]!;
+    const opts: [number, number][] = [];
+    const seenEmpty = new Set<number>();
+    for (let t = 0; t < T; t++) {
+      if (cap[t]! < size[g]! || cnt[t * G + g] !== 0) continue;
+      if (used[t] === 0) {
+        if (seenEmpty.has(cap[t]!)) continue;
+        seenEmpty.add(cap[t]!);
+      }
+      opts.push([t, gainAt(g, t)]);
+    }
+    opts.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    for (const [t, gain] of opts) {
+      place(g, t);
+      score += gain;
+      rec(i + 1);
+      score -= gain;
+      unplace(g, t);
+      if (stop) return;
+    }
+  };
+  rec(0);
   return best;
 }
 
