@@ -36,7 +36,7 @@ const text = {
     guest: 'Gæst',
     addGuest: 'Tilføj gæst',
     list: 'Gæsteliste',
-    listHint: 'Én gæst pr. linje.',
+    listHint: 'Én gæst pr. linje. Ctrl+Enter tilføjer listen.',
     addList: 'Tilføj listen',
     noGuests: 'Ingen gæster endnu.',
     remove: (n: string) => `Fjern ${n}`,
@@ -104,7 +104,7 @@ const text = {
     guest: 'Guest',
     addGuest: 'Add guest',
     list: 'Guest list',
-    listHint: 'One guest per line.',
+    listHint: 'One guest per line. Ctrl+Enter adds the list.',
     addList: 'Add the list',
     noGuests: 'No guests yet.',
     remove: (n: string) => `Remove ${n}`,
@@ -326,6 +326,10 @@ export function Tool() {
     if (!n) return;
     addGuests([n]);
     setGuestName('');
+  };
+  const addList = () => {
+    addGuests(parseGuestList(guestList));
+    setGuestList('');
   };
   const removeGuest = (id: string) => {
     setGuests((gs) => gs.filter((g) => g.id !== id));
@@ -709,16 +713,16 @@ export function Tool() {
             rows={4}
             value={guestList}
             onChange={(e) => setGuestList(e.target.value)}
+            onKeyDown={(e: KeyboardEvent<HTMLTextAreaElement>) => {
+              // Ctrl/Cmd+Enter tilføjer listen; almindelig Enter giver en ny linje.
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                addList();
+              }
+            }}
             className={`${field} mt-1 resize-y`}
           />
-          <button
-            type="button"
-            className={`${btn} mt-2`}
-            onClick={() => {
-              addGuests(parseGuestList(guestList));
-              setGuestList('');
-            }}
-          >
+          <button type="button" className={`${btn} mt-2`} onClick={addList}>
             {s.addList}
           </button>
         </div>
