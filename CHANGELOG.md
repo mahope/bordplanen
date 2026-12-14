@@ -1,0 +1,20 @@
+# Changelog
+
+Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
+
+## [0.1.0] - 2026-12-14
+
+Første version, bygget natten til 2026-12-14.
+
+### Tilføjet
+- Gæster en ad gangen eller som liste med én gæst pr. linje (T0-1).
+- Borde som rundt eller langt med antal pladser (T0-2).
+- Krav: skal sidde sammen, må ikke sidde sammen (T0-3).
+- Løser i en Web Worker, der finder en plan eller forklarer de modstridende krav: for få pladser, for stor gruppe, sammen/adskilt i strid, låse i strid (T0-4, T0-6).
+- Tegning af runde og lange borde med navne ved pladserne, til mobil og computer (T0-5).
+- Træk og slip (og vælg gæst, vælg plads) med øjeblikkeligt tjek af brudte krav (T1-1).
+- Lås en gæsts plads og bed om en ny plan (T1-2).
+- Print på A4 og download som PNG (T1-3).
+- Ønsker ("sidder gerne sammen") med optælling af opfyldte ønsker (T2-1).
+- Fortryd og gentag (T2-2).
+- Ingen lagring, ingen netværkskald, ingen eksterne ressourcer; navne vises kun som tekst.
