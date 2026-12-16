@@ -43,6 +43,13 @@ const DEFAULT_TIME_LIMIT_MS = 1500;
  * ender det samme sted hver gang. Tidsgrænsen er kun en nødbremse for meget langsomme maskiner.
  */
 const EXACT_WISHES_NODES = 3_000_000;
+/**
+ * Med mere end så mange grupper at placere er en udtømmende søgning urealistisk: 3 mio. knuder nåede ikke i mål og
+ * fandt ikke flere ønsker end 300.000 knuder på 53 problemer med 100 til 300 gæster (og kostede 0,5 s ekstra),
+ * så loftet er lavere.
+ */
+const EXACT_WISHES_LARGE_GROUPS = 100;
+const EXACT_WISHES_LARGE_NODES = 300_000;
 
 export function parseGuestList(text: string): string[] {
   return text
@@ -657,7 +664,7 @@ function exactWishes(
   for (let i = order.length - 1; i >= 0; i--) needFrom[i] = needFrom[i + 1]! + size[order[i]!]!;
   // Med jævnhed må en gren gerne ende på samme antal ønsker som den bedste, for den kan være jævnere.
   const slack = even ? 1 : 0;
-  const nodeLimit = even ? BALANCE_EXACT_NODES : EXACT_WISHES_NODES;
+  const nodeLimit = even ? BALANCE_EXACT_NODES : order.length > EXACT_WISHES_LARGE_GROUPS ? EXACT_WISHES_LARGE_NODES : EXACT_WISHES_NODES;
   // Uden jævnhed sorteres kun på ønsker (som før); med jævnhed prøves derefter det mindst fyldte bord først, så de
   // første planer allerede er jævne. Sammenligningen vælges én gang, ikke pr. knude.
   const byGain = (a: number[], b: number[]) => b[1]! - a[1]! || a[0]! - b[0]!;
@@ -745,17 +752,18 @@ const EVEN_EPS = 1e-9;
 
 /**
  * Hvor ujævn en fordeling er (lavere er jævnere). Tuplerne sammenlignes leksikografisk:
- * 1. antal borde med under halvdelen af den jævne andel (gæster x pladser / pladser i alt). Et bord, hvis jævne
- *    andel er under én gæst, tæller ikke med: det ville kræve en hel gæst, mere end bordets andel,
- * 2. antal borde med præcis én gæst (en gæst alene ved et bord er dårligt, så det undgås, når det kan),
+ * 1. antal borde med præcis én gæst. En gæst alene ved et bord er dårligt, så det vejer tungere end et underbesat
+ *    bord: med få gæster pr. bord er tomme borde i orden, og gæsterne samles to og to hellere end at sidde alene,
+ * 2. antal underbesatte borde: under halvdelen af den jævne andel (gæster x pladser / pladser i alt). Et bord
+ *    tæller kun med, når dets jævne andel er mindst 2 gæster,
  * 3. forskellen mellem den højeste og den laveste belægning (gæster / pladser),
  * 4. kvadratisk afvigelse fra den jævne andel, vægtet med pladser; afgør, hvilken af to lige store forskelle der er jævnest.
  */
-type Unevenness = [starved: number, lone: number, spread: number, deviation: number];
+type Unevenness = [lone: number, starved: number, spread: number, deviation: number];
 
 function unevenness(load: number[], seats: number[], guests: number, totalSeats: number): Unevenness {
-  let starved = 0;
   let lone = 0;
+  let starved = 0;
   let lo = Infinity;
   let hi = -Infinity;
   let deviation = 0;
@@ -763,15 +771,15 @@ function unevenness(load: number[], seats: number[], guests: number, totalSeats:
     const s = seats[t]!;
     if (s <= 0) continue;
     const l = load[t]!;
-    if (guests * s >= totalSeats && 2 * l * totalSeats < guests * s) starved++;
     if (l === 1) lone++;
+    if (guests * s >= 2 * totalSeats && 2 * l * totalSeats < guests * s) starved++;
     const ratio = l / s;
     if (ratio < lo) lo = ratio;
     if (ratio > hi) hi = ratio;
     const d = l - (guests * s) / totalSeats;
     deviation += (d * d) / s;
   }
-  return [starved, lone, hi > lo ? hi - lo : 0, deviation];
+  return [lone, starved, hi > lo ? hi - lo : 0, deviation];
 }
 
 function evener(a: Unevenness, b: Unevenness): boolean {
@@ -781,7 +789,7 @@ function evener(a: Unevenness, b: Unevenness): boolean {
   return a[3] < b[3] - EVEN_EPS;
 }
 
-/** Ingen kan blive jævnere: ingen sultne borde, ingen enlige gæster og samme belægning ved alle borde. */
+/** Ingen kan blive jævnere: ingen enlige gæster, ingen underbesatte borde og samme belægning ved alle borde. */
 const perfectlyEven = (e: Unevenness): boolean => e[0] === 0 && e[1] === 0 && e[2] <= EVEN_EPS;
 
 /**
@@ -942,18 +950,86 @@ function balanceTables(gp: GroupProblem, w: WishWeights, tableOf: number[], dead
     return true;
   };
 
+  /**
+   * Flytter enhederne u og v begge til det tomme bord t. En enkelt gæst ved et tomt bord sidder alene, så et tomt
+   * bord kan kun tages i brug af to enheder på én gang; det kan hverken `tryMove` eller `trySwap`.
+   */
+  const tryPair = (u: number[], v: number[], t: number): boolean => {
+    const a = tableOfUnit(u);
+    const b = tableOfUnit(v);
+    if (a < 0 || b < 0 || a === t || b === t) return false;
+    const su = sizeOf(u);
+    const sv = sizeOf(v);
+    if (cap[t]! < su + sv) return false;
+    // Et kildebord, der ellers ville ende med præcis én gæst, giver en ny enlig gæst.
+    const la = load[a]! - su - (a === b ? sv : 0);
+    const lb = a === b ? la : load[b]! - sv;
+    if (la === 1 || lb === 1) return false;
+    for (const g of u) mark[g] = 1;
+    let overlap = false;
+    for (const h of v) {
+      if (mark[h] === 1) overlap = true;
+      mark[h] = 1;
+    }
+    let dWish = 0;
+    if (!overlap) {
+      // Ved det tomme bord vindes kun ønsker mellem u og v (og kun hvis de ikke sad sammen i forvejen); tabt er
+      // ønsker til grupper uden for u og v.
+      if (a !== b) {
+        for (const g of u) {
+          const mg = w.get(g);
+          if (mg) for (const h of v) dWish += mg.get(h) ?? 0;
+        }
+      }
+      for (const g of u) dWish -= wishAt(g, a, 1);
+      for (const h of v) dWish -= wishAt(h, b, 1);
+    }
+    for (const g of u) mark[g] = 0;
+    for (const h of v) mark[h] = 0;
+    if (overlap || dWish < 0) return false;
+    for (const g of u) for (const h of v) if (conflicts[g]!.includes(h)) return false;
+    work++;
+    load[a]! -= su;
+    load[b]! -= sv;
+    load[t]! += su + sv;
+    const next = unevenness(load, seats, guests, totalSeats);
+    load[a]! += su;
+    load[b]! += sv;
+    load[t]! -= su + sv;
+    if (dWish === 0 && !evener(next, even)) return false;
+    for (const g of u) move(g, t);
+    for (const h of v) move(h, t);
+    even = next;
+    gain += dWish;
+    return true;
+  };
+
   /** Jævner, indtil intet skridt forbedrer planen mere eller arbejdet er brugt (tid er kun nødbremse). */
   const climb = (workEnd: number): void => {
     for (let pass = 0; pass < 10_000; pass++) {
       let changed = false;
       const units = unitsNow();
-      for (const u of units) {
+      for (let i = 0; i < units.length; i++) {
+        const u = units[i]!;
         if (work > workEnd || now() > deadline) return;
         for (let t = 0; t < T; t++) if (tryMove(u, t, false)) changed = true;
         for (const v of units) {
           // Uden ønsker ændrer et bytte mellem lige store enheder intet.
           if (v === u || (w.size === 0 && sizeOf(v) === sizeOf(u))) continue;
           if (trySwap(u, v, false)) changed = true;
+        }
+        // Tomme borde (ét af hver størrelse) tages i brug af to enheder på én gang.
+        const seen = new Set<number>();
+        for (let t = 0; t < T; t++) {
+          if (load[t] !== 0 || seen.has(seats[t]!)) continue;
+          seen.add(seats[t]!);
+          for (let j = i + 1; j < units.length; j++) {
+            if (work > workEnd) return;
+            if (tryPair(u, units[j]!, t)) {
+              changed = true;
+              break;
+            }
+          }
         }
       }
       if (!changed) return;
