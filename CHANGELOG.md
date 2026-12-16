@@ -6,6 +6,8 @@ Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
 
 ### Rettet
 - Gæsterne fordeles nu jævnt på bordene: 10 gæster ved to borde à 8 pladser sidder 5 og 5 i stedet for 8 og 2, og ved ulige borde fordeles de i forhold til pladserne. Forskellen mellem bordenes belægning gøres så lille som muligt, og intet bord får under halvdelen af den jævne andel. Hårde krav, pladser og ønsker går forud for jævnheden, og samme seed giver stadig samme plan.
+- En gæst sidder ikke alene ved et bord, når det kan undgås uden at koste ønsker eller efterlade et andet bord tomt: 2 gæster ved borde med 6, 1 og 1 pladser sidder begge ved bordet med 6.
+- Den eksakte ønskesøgning har et loft i antal knuder (3 mio.) i stedet for 400 ms, så den gør det samme arbejde hver gang: et problem med 86 gæster og 19 ønsker opfylder nu 17 ønsker hver gang. Jævningens arbejde er også begrænset af antal forsøg og ikke af tid; tidsgrænsen er kun en nødbremse.
 
 ### Ændret
 - Når gæster tilføjes, meldes antallet tilføjet og i alt høfligt til skærmlæsere, fx "2 gæster tilføjet. 5 i alt." (WCAG 4.1.3).

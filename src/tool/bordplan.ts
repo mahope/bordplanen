@@ -38,8 +38,11 @@ export interface Violation {
 }
 
 const DEFAULT_TIME_LIMIT_MS = 1500;
-/** Øvre grænse for den eksakte ønske-søgning efter den lokale søgning. */
-const EXACT_WISHES_MS = 400;
+/**
+ * Øvre grænse for den eksakte ønske-søgning efter den lokale søgning, talt i knuder og ikke i tid, så søgningen
+ * ender det samme sted hver gang. Tidsgrænsen er kun en nødbremse for meget langsomme maskiner.
+ */
+const EXACT_WISHES_NODES = 3_000_000;
 
 export function parseGuestList(text: string): string[] {
   return text
@@ -562,7 +565,7 @@ function improveWishes(
     }
   }
   if (bestScore === maxScore) return best;
-  return exactWishes(gp, w, maxScore, best, bestScore, Math.min(deadline, now() + EXACT_WISHES_MS));
+  return exactWishes(gp, w, maxScore, best, bestScore, deadline);
 }
 
 /**
@@ -589,25 +592,29 @@ function exactWishes(
   const cap = seats.slice();
   const cnt = new Int32Array(T * G);
   const used = new Array<number>(T).fill(0);
-  const load = new Array<number>(T).fill(0);
-  const evenOf = () => unevenness(load, seats, even!.guests, even!.totalSeats);
-  let bestEven: Unevenness = [0, 0, 0];
+  // Ledige pladser i alt, holdt ved lige i place/unplace, så kapacitetsgrænsen ikke skal summere borde pr. knude.
+  let free = 0;
+  for (let t = 0; t < T; t++) free += cap[t]!;
+  // Jævnheden måles først i bladene (belægning = pladser - ledige pladser), så vejen uden `even` koster det samme
+  // som før jævnheden kom til.
+  let bestEven: Unevenness = [0, 0, 0, 0];
+  const evenAt = (load: number[]) => unevenness(load, seats, even!.guests, even!.totalSeats);
   if (even) {
     const loadOf = new Array<number>(T).fill(0);
     for (let g = 0; g < G; g++) loadOf[incumbent[g]!]! += size[g]!;
-    bestEven = unevenness(loadOf, seats, even.guests, even.totalSeats);
+    bestEven = evenAt(loadOf);
   }
   const place = (g: number, t: number) => {
     tab[g] = t;
     cap[t]! -= size[g]!;
-    load[t]! += size[g]!;
+    free -= size[g]!;
     used[t]!++;
     for (const h of conflicts[g]!) cnt[t * G + h]!++;
   };
   const unplace = (g: number, t: number) => {
     tab[g] = -1;
     cap[t]! += size[g]!;
-    load[t]! -= size[g]!;
+    free += size[g]!;
     used[t]!--;
     for (const h of conflicts[g]!) cnt[t * G + h]!--;
   };
@@ -645,38 +652,52 @@ function exactWishes(
     }
   }
   for (let i = order.length - 1; i >= 0; i--) rest[i]! += rest[i + 1]!;
+  // needFrom[i] = pladser, de sidste grupper i rækkefølgen (position >= i) skal bruge.
+  const needFrom = new Array<number>(order.length + 1).fill(0);
+  for (let i = order.length - 1; i >= 0; i--) needFrom[i] = needFrom[i + 1]! + size[order[i]!]!;
+  // Med jævnhed må en gren gerne ende på samme antal ønsker som den bedste, for den kan være jævnere.
+  const slack = even ? 1 : 0;
+  const nodeLimit = even ? BALANCE_EXACT_NODES : EXACT_WISHES_NODES;
+  // Uden jævnhed sorteres kun på ønsker (som før); med jævnhed prøves derefter det mindst fyldte bord først, så de
+  // første planer allerede er jævne. Sammenligningen vælges én gang, ikke pr. knude.
+  const byGain = (a: number[], b: number[]) => b[1]! - a[1]! || a[0]! - b[0]!;
+  const byGainThenFill = (a: number[], b: number[]) => b[1]! - a[1]! || a[2]! - b[2]! || a[0]! - b[0]!;
+  const compare = even ? byGainThenFill : byGain;
+  const load = new Array<number>(T).fill(0);
 
   let nodes = 0;
   let stop = false;
   const rec = (i: number): void => {
     if (stop) return;
-    // Tæl hvert kald (også blade og afskårne grene), så tids- og knudegrænsen faktisk holder.
-    if ((++nodes & 255) === 0 && (now() > deadline || nodes > (even ? BALANCE_EXACT_NODES : 3_000_000))) {
+    // Tæl hvert kald (også blade og afskårne grene), så knudegrænsen faktisk holder. Tidsgrænsen er kun en nødbremse.
+    if ((++nodes & 255) === 0 && (nodes > nodeLimit || now() > deadline)) {
       stop = true;
       return;
     }
     if (i === order.length) {
-      const e = even ? evenOf() : undefined;
-      if (score > bestScore || (e && score === bestScore && evener(e, bestEven))) {
+      if (even) {
+        for (let t = 0; t < T; t++) load[t] = seats[t]! - cap[t]!;
+        const e = evenAt(load);
+        if (score > bestScore || (score === bestScore && evener(e, bestEven))) {
+          bestScore = score;
+          best = tab.slice();
+          bestEven = e;
+          // Med jævnhed er søgningen først færdig, når fordelingen ikke kan blive jævnere.
+          if (bestScore === maxScore && perfectlyEven(e)) stop = true;
+        }
+      } else if (score > bestScore) {
         bestScore = score;
         best = tab.slice();
-        if (e) bestEven = e;
-        // Med jævnhed er søgningen først færdig, når fordelingen ikke kan blive jævnere.
-        if (bestScore === maxScore && (!e || perfectlyEven(e))) stop = true;
+        if (bestScore === maxScore) stop = true;
       }
       return;
     }
-    // Med jævnhed må en gren gerne ende på samme antal ønsker som den bedste, for den kan være jævnere.
-    if (score + rest[i]! + (even ? 1 : 0) <= bestScore) return;
+    if (score + rest[i]! + slack <= bestScore) return;
     // Kapacitetsgrænse: de resterende grupper skal kunne være der.
-    let need = 0;
-    for (let j = i; j < order.length; j++) need += size[order[j]!]!;
-    let free = 0;
-    for (let t = 0; t < T; t++) free += cap[t]!;
-    if (free < need) return;
+    if (free < needFrom[i]!) return;
 
     const g = order[i]!;
-    const opts: [number, number][] = [];
+    const opts: number[][] = [];
     const seenEmpty = new Set<number>();
     for (let t = 0; t < T; t++) {
       if (cap[t]! < size[g]! || cnt[t * G + g] !== 0) continue;
@@ -684,12 +705,11 @@ function exactWishes(
         if (seenEmpty.has(cap[t]!)) continue;
         seenEmpty.add(cap[t]!);
       }
-      opts.push([t, gainAt(g, t)]);
+      if (even) opts.push([t, gainAt(g, t), (seats[t]! - cap[t]! + size[g]!) / seats[t]!]);
+      else opts.push([t, gainAt(g, t)]);
     }
-    // Med jævnhed prøves det mindst fyldte bord først, så de første planer allerede er jævne.
-    const fill = (t: number) => (even ? (load[t]! + size[g]!) / seats[t]! : 0);
-    opts.sort((a, b) => b[1] - a[1] || fill(a[0]) - fill(b[0]) || a[0] - b[0]);
-    for (const [t, gain] of opts) {
+    opts.sort(compare);
+    for (const [t, gain] of opts as [number, number][]) {
       place(g, t);
       score += gain;
       rec(i + 1);
@@ -708,26 +728,34 @@ function exactWishes(
 /** Tid, der holdes tilbage til jævningen, når ønskesøgningen ellers ville bruge hele tidsgrænsen. */
 const BALANCE_RESERVE_MS = 100;
 /**
- * Når jævningen sidder fast i en plan, der ikke er fuldt jævn, rystes planen højst så mange gange og højst så
- * mange forsøg på flyt og bytte. Lofterne tæller arbejde i stedet for tid, så resultatet er det samme hver gang.
+ * Lofter for jævningen. De tæller arbejde (forsøg på flyt og bytte, knuder) og ikke tid, så jævningen ender det
+ * samme sted hver gang. Tidsgrænsen er kun en nødbremse for meget langsomme maskiner: lofterne rammes efter
+ * under en halv sekund, også ved 150 gæster og 200 ønsker.
+ * - BALANCE_CLIMB_WORK: den første jævning (flyt og bytte, så længe det hjælper).
+ * - BALANCE_SHAKES og BALANCE_WORK: når den sidder fast i en plan, der ikke er fuldt jævn, rystes planen højst så
+ *   mange gange og med højst så mange forsøg i alt.
+ * - BALANCE_EXACT_GROUPS og BALANCE_EXACT_NODES: op til så mange grupper afsluttes med en udtømmende søgning.
  */
+const BALANCE_CLIMB_WORK = 500_000;
 const BALANCE_SHAKES = 200;
 const BALANCE_WORK = 60_000;
-/** Op til så mange grupper afsluttes jævningen med en udtømmende søgning på højst så mange knuder. */
 const BALANCE_EXACT_GROUPS = 12;
 const BALANCE_EXACT_NODES = 50_000;
 const EVEN_EPS = 1e-9;
 
 /**
  * Hvor ujævn en fordeling er (lavere er jævnere). Tuplerne sammenlignes leksikografisk:
- * 1. antal borde med under halvdelen af den jævne andel (gæster x pladser / pladser i alt),
- * 2. forskellen mellem den højeste og den laveste belægning (gæster / pladser),
- * 3. kvadratisk afvigelse fra den jævne andel, vægtet med pladser; afgør, hvilken af to lige store forskelle der er jævnest.
+ * 1. antal borde med under halvdelen af den jævne andel (gæster x pladser / pladser i alt). Et bord, hvis jævne
+ *    andel er under én gæst, tæller ikke med: det ville kræve en hel gæst, mere end bordets andel,
+ * 2. antal borde med præcis én gæst (en gæst alene ved et bord er dårligt, så det undgås, når det kan),
+ * 3. forskellen mellem den højeste og den laveste belægning (gæster / pladser),
+ * 4. kvadratisk afvigelse fra den jævne andel, vægtet med pladser; afgør, hvilken af to lige store forskelle der er jævnest.
  */
-type Unevenness = [starved: number, spread: number, deviation: number];
+type Unevenness = [starved: number, lone: number, spread: number, deviation: number];
 
 function unevenness(load: number[], seats: number[], guests: number, totalSeats: number): Unevenness {
   let starved = 0;
+  let lone = 0;
   let lo = Infinity;
   let hi = -Infinity;
   let deviation = 0;
@@ -735,24 +763,26 @@ function unevenness(load: number[], seats: number[], guests: number, totalSeats:
     const s = seats[t]!;
     if (s <= 0) continue;
     const l = load[t]!;
-    if (2 * l * totalSeats < guests * s) starved++;
+    if (guests * s >= totalSeats && 2 * l * totalSeats < guests * s) starved++;
+    if (l === 1) lone++;
     const ratio = l / s;
     if (ratio < lo) lo = ratio;
     if (ratio > hi) hi = ratio;
     const d = l - (guests * s) / totalSeats;
     deviation += (d * d) / s;
   }
-  return [starved, hi > lo ? hi - lo : 0, deviation];
+  return [starved, lone, hi > lo ? hi - lo : 0, deviation];
 }
 
 function evener(a: Unevenness, b: Unevenness): boolean {
   if (a[0] !== b[0]) return a[0] < b[0];
-  if (Math.abs(a[1] - b[1]) > EVEN_EPS) return a[1] < b[1];
-  return a[2] < b[2] - EVEN_EPS;
+  if (a[1] !== b[1]) return a[1] < b[1];
+  if (Math.abs(a[2] - b[2]) > EVEN_EPS) return a[2] < b[2];
+  return a[3] < b[3] - EVEN_EPS;
 }
 
-/** Ingen kan blive jævnere: ingen sultne borde og samme belægning ved alle borde. */
-const perfectlyEven = (e: Unevenness): boolean => e[0] === 0 && e[1] <= EVEN_EPS;
+/** Ingen kan blive jævnere: ingen sultne borde, ingen enlige gæster og samme belægning ved alle borde. */
+const perfectlyEven = (e: Unevenness): boolean => e[0] === 0 && e[1] === 0 && e[2] <= EVEN_EPS;
 
 /**
  * Jævner fordelingen af gæster på bordene ud fra en gyldig plan. Der flyttes og byttes enheder, så længe det gør
@@ -760,7 +790,11 @@ const perfectlyEven = (e: Unevenness): boolean => e[0] === 0 && e[1] <= EVEN_EPS
  * så et ønske ikke brydes undervejs. Hårde krav og pladser holder i hvert skridt, og et skridt må aldrig koste
  * opfyldte ønsker; ønsker går forud for jævnheden (et skridt, der opfylder flere ønsker, tages altid).
  * Når søgningen sidder fast, rystes planen med et par tilfældige skridt (uden at koste ønsker) og jævnes igen;
- * den bedste plan beholdes. Alt er deterministisk for samme seed.
+ * den bedste plan beholdes.
+ *
+ * Arbejdet er begrænset af antal forsøg (BALANCE_CLIMB_WORK, BALANCE_SHAKES, BALANCE_WORK) og ikke af tid, så
+ * resultatet er det samme for samme seed. Tidsgrænsen (`deadline`) er kun en nødbremse: rammes den, afhænger
+ * resultatet af maskinens fart.
  */
 function balanceTables(gp: GroupProblem, w: WishWeights, tableOf: number[], deadline: number, seed: number): number[] {
   const { G, T, size, conflicts, lock, seats } = gp;
@@ -908,7 +942,7 @@ function balanceTables(gp: GroupProblem, w: WishWeights, tableOf: number[], dead
     return true;
   };
 
-  /** Jævner, indtil intet skridt forbedrer planen mere (eller arbejdet eller tiden er brugt). */
+  /** Jævner, indtil intet skridt forbedrer planen mere eller arbejdet er brugt (tid er kun nødbremse). */
   const climb = (workEnd: number): void => {
     for (let pass = 0; pass < 10_000; pass++) {
       let changed = false;
@@ -926,7 +960,7 @@ function balanceTables(gp: GroupProblem, w: WishWeights, tableOf: number[], dead
     }
   };
 
-  climb(Infinity);
+  climb(BALANCE_CLIMB_WORK);
   let best = cur.slice();
   let bestGain = gain;
   let bestEven = even;
