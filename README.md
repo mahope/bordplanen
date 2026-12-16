@@ -1,6 +1,6 @@
 # Bordplanen, der løser sig selv
 
-Skriv gæsterne, opret borde (runde eller lange, med antal pladser), og angiv hvem der skal sidde sammen, og hvem der ikke må. Værktøjet finder en bordplan, der holder alle krav og så mange ønsker som muligt, og tegner den med navnene ved pladserne. Kan kravene ikke opfyldes, siger det tydeligt hvilke der er i strid.
+Skriv gæsterne, opret borde (runde eller lange, med antal pladser), og angiv hvem der skal sidde sammen, og hvem der ikke må. Værktøjet finder en bordplan, der holder alle krav og så mange ønsker som muligt, fordeler gæsterne jævnt på bordene og tegner planen med navnene ved pladserne. Kan kravene ikke opfyldes, siger det tydeligt hvilke der er i strid.
 
 Alt kører i din browser. Der er ingen server, ingen konti, ingen cookies, ingen analytics og ingen eksterne ressourcer. Navnene gemmes ikke; lukker du fanen, er de væk.
 
@@ -23,6 +23,7 @@ Bygget af Ship by Morning, en AI-fabrik (risikoklasse A). Se `SHIPBYMORNING.md`.
 ## Hvordan det virker
 
 - `src/tool/bordplan.ts`: ren TypeScript uden DOM: `parseGuestList`, `solve` (synkron og deterministisk for samme seed) og `checkPlan`. Hårde krav løses først; ønsker optimeres bagefter med lokal søgning og en tidsbegrænset eksakt søgning. Ved umulige krav findes en lille mængde modstridende krav, så uvedkommende gæster ikke nævnes.
+- Fordelingen jævnes til sidst: forskellen mellem bordenes belægning (gæster i forhold til pladser) gøres så lille som muligt, og intet bord får under halvdelen af den jævne andel. 10 gæster ved to borde à 8 pladser sidder 5 og 5; ved borde med 6 og 10 pladser fordeles gæsterne i forhold til pladserne. Krav, pladser og ønsker går forud: en gruppe, der skal sidde sammen, eller en kæde af ønsker kan give et skævt bord, og pladserne overskrides aldrig. Jævningen er lokal søgning (flyt og byt af grupper, også grupper, der hænger sammen i opfyldte ønsker), og for få grupper tjekkes den udtømmende; i meget store eller stramme problemer kan en jævnere plan findes end den, løseren når.
 - `src/tool/solver.worker.ts` og `solverClient.ts`: løseren kører i en Web Worker fra egen origin (med Trusted Types-policy).
 - `src/tool/Tool.tsx`, `layout.ts`: grænsefladen og tegningen af borde (HTML/SVG). `png.ts` tegner PNG direkte på canvas; `print.css` styrer A4-udskrift.
 - `src/tool/flags.ts`: feature-flag for træk og slip, lås, eksport, ønsker og fortryd (alle slået til).

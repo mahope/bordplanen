@@ -4,6 +4,9 @@ Formatet følger [Keep a Changelog](https://keepachangelog.com/da/1.1.0/).
 
 ## [Unreleased]
 
+### Rettet
+- Gæsterne fordeles nu jævnt på bordene: 10 gæster ved to borde à 8 pladser sidder 5 og 5 i stedet for 8 og 2, og ved ulige borde fordeles de i forhold til pladserne. Forskellen mellem bordenes belægning gøres så lille som muligt, og intet bord får under halvdelen af den jævne andel. Hårde krav, pladser og ønsker går forud for jævnheden, og samme seed giver stadig samme plan.
+
 ### Ændret
 - Når gæster tilføjes, meldes antallet tilføjet og i alt høfligt til skærmlæsere, fx "2 gæster tilføjet. 5 i alt." (WCAG 4.1.3).
 - En fejl ved "Tilføj krav" (samme gæst eller kravet findes allerede) forsvinder, når brugeren ændrer Gæst A, Gæst B eller Krav, så den ikke står forældet tilbage.

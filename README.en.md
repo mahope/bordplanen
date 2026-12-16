@@ -1,6 +1,6 @@
 # The self-solving seating plan
 
-Enter your guests, create tables (round or long, with a number of seats), and say who must sit together and who must not. The tool finds a seating plan that satisfies every requirement and as many wishes as possible, and draws it with names at the seats. If the requirements cannot all hold, it tells you clearly which ones clash.
+Enter your guests, create tables (round or long, with a number of seats), and say who must sit together and who must not. The tool finds a seating plan that satisfies every requirement and as many wishes as possible, spreads the guests evenly over the tables, and draws it with names at the seats. If the requirements cannot all hold, it tells you clearly which ones clash.
 
 Everything runs in your browser. There is no server, no accounts, no cookies, no analytics and no external resources. Names are not stored; close the tab and they are gone.
 
@@ -25,6 +25,7 @@ The interface is in Danish by default; English text is available where the frame
 ## How it works
 
 - `src/tool/bordplan.ts`: pure TypeScript, no DOM: `parseGuestList`, `solve` (synchronous, deterministic for a given seed) and `checkPlan`. Hard requirements are solved first; wishes are then optimised with local search plus a time-boxed exact search. For infeasible input a small set of conflicting requirements is reported, so unrelated guests are not named.
+- The distribution is evened out last: the difference between the tables' occupancy (guests relative to seats) is made as small as possible, and no table gets less than half of its even share. 10 guests at two tables of 8 seats sit 5 and 5; with tables of 6 and 10 seats the guests are spread in proportion to the seats. Requirements, seats and wishes come first: a group that must sit together or a chain of wishes can force an uneven table, and seats are never exceeded. The evening-out is local search (moving and swapping groups, including groups held together by met wishes), checked exhaustively for few groups; for very large or tight problems a more even plan than the one found may exist.
 - `src/tool/solver.worker.ts`, `solverClient.ts`: the solver runs in a same-origin Web Worker (with a Trusted Types policy).
 - `src/tool/Tool.tsx`, `layout.ts`: the UI and table drawing (HTML/SVG). `png.ts` draws the PNG straight onto a canvas; `print.css` handles A4 printing.
 - `src/tool/flags.ts`: feature flags for drag and drop, lock, export, wishes and undo (all on).
