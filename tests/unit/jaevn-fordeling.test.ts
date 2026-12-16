@@ -1,0 +1,316 @@
+// Fordelingen af gæster på borde: jævn i forhold til bordenes pladser, når krav og ønsker ikke kræver andet.
+// Rettelse af fundet 14/12-2026: 10 gæster ved to borde à 8 pladser gav 8 og 2 i stedet for 5 og 5.
+import { describe, expect, it } from 'vitest';
+import { checkPlan, solve, type Assignment, type Guest, type Pair, type Problem, type Table } from '../../src/tool/bordplan';
+
+const EPS = 1e-9;
+
+function guestsOf(n: number): Guest[] {
+  return Array.from({ length: n }, (_, i) => ({ id: `g${i}`, name: `Gæst ${i}` }));
+}
+
+function tablesOf(seats: number[]): Table[] {
+  return seats.map((s, i) => ({ id: `t${i}`, shape: i % 2 === 0 ? 'round' : 'long', seats: s }));
+}
+
+/** Antal gæster ved hvert bord, i bordenes rækkefølge. */
+function loadsOf(p: Problem, a: Assignment): number[] {
+  return p.tables.map((t) => p.guests.filter((g) => a[g.id] === t.id).length);
+}
+
+/** Forskellen mellem den højeste og den laveste belægning (gæster / pladser). */
+function spreadOf(seats: number[], loads: number[]): number {
+  const ratios = loads.map((l, i) => l / seats[i]!);
+  return Math.max(...ratios) - Math.min(...ratios);
+}
+
+/** Antal borde med under halvdelen af den jævne andel (gæster × pladser / pladser i alt). */
+function starvedOf(seats: number[], loads: number[]): number {
+  const total = seats.reduce((s, x) => s + x, 0);
+  const n = loads.reduce((s, x) => s + x, 0);
+  return loads.filter((l, i) => 2 * l * total < n * seats[i]!).length;
+}
+
+/** Alle fordelinger af n gæster på bordene uden at overskride pladserne. */
+function loadVectors(seats: number[], n: number): number[][] {
+  const out: number[][] = [];
+  const cur: number[] = [];
+  const rec = (i: number, left: number): void => {
+    if (i === seats.length) {
+      if (left === 0) out.push(cur.slice());
+      return;
+    }
+    for (let k = 0; k <= Math.min(seats[i]!, left); k++) {
+      cur[i] = k;
+      rec(i + 1, left - k);
+    }
+  };
+  rec(0, n);
+  return out;
+}
+
+function minSpread(seats: number[], n: number): number {
+  return Math.min(...loadVectors(seats, n).map((v) => spreadOf(seats, v)));
+}
+
+function solved(p: Problem): Assignment {
+  const r = solve(p);
+  expect(r.ok).toBe(true);
+  if (!r.ok) throw new Error('forventede en plan');
+  expect(checkPlan(p, r.assignment)).toEqual([]);
+  expect(Object.keys(r.assignment)).toHaveLength(p.guests.length);
+  return r.assignment;
+}
+
+describe('jævn fordeling uden ønsker', () => {
+  it('10 gæster ved 2 borde à 8 pladser sidder 5 og 5', () => {
+    for (const seed of [undefined, 1, 2, 3, 7, 42, 99, 12345]) {
+      const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], seed };
+      expect(loadsOf(p, solved(p))).toEqual([5, 5]);
+    }
+  });
+
+  it('gæster fordeles lige på flere lige store borde', () => {
+    const cases: [number, number[], number[]][] = [
+      [12, [8, 8, 8], [4, 4, 4]],
+      [9, [4, 4, 4], [3, 3, 3]],
+      [20, [10, 10, 10, 10], [5, 5, 5, 5]],
+      [7, [6, 6], [4, 3]],
+    ];
+    for (const [n, seats, expected] of cases) {
+      const p: Problem = { guests: guestsOf(n), tables: tablesOf(seats), together: [], apart: [] };
+      expect(loadsOf(p, solved(p)).sort((a, b) => b - a)).toEqual(expected);
+    }
+  });
+
+  it('ulige borde (6 og 10 pladser): 8 gæster giver samme belægning ved begge borde', () => {
+    const p: Problem = { guests: guestsOf(8), tables: tablesOf([6, 10]), together: [], apart: [] };
+    expect(loadsOf(p, solved(p))).toEqual([3, 5]);
+  });
+
+  it('ulige borde (6 og 10 pladser): 12 gæster fordeles så jævnt som pladserne tillader', () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const p: Problem = { guests: guestsOf(12), tables: tablesOf([6, 10]), together: [], apart: [], seed };
+      const loads = loadsOf(p, solved(p));
+      expect(loads[0]).toBeGreaterThanOrEqual(4);
+      expect(loads[0]).toBeLessThanOrEqual(5);
+      expect(loads[1]).toBeGreaterThanOrEqual(7);
+      expect(loads[1]).toBeLessThanOrEqual(8);
+      expect(spreadOf([6, 10], loads)).toBeLessThan(minSpread([6, 10], 12) + EPS);
+    }
+  });
+
+  it('forskellen mellem bordenes belægning er den mindst mulige, og intet bord overfyldes', () => {
+    const layouts = [[6, 10], [4, 8, 12], [2, 3, 5], [5, 5, 9], [8, 8], [1, 7, 7], [3, 4, 5, 6]];
+    for (const seats of layouts) {
+      const total = seats.reduce((s, x) => s + x, 0);
+      for (let n = 1; n <= total; n++) {
+        const p: Problem = { guests: guestsOf(n), tables: tablesOf(seats), together: [], apart: [] };
+        const loads = loadsOf(p, solved(p));
+        loads.forEach((l, i) => expect(l, `bord ${i + 1} ved ${n} gæster, pladser ${seats}`).toBeLessThanOrEqual(seats[i]!));
+        expect(starvedOf(seats, loads), `${n} gæster, pladser ${seats}: ${loads}`).toBe(
+          Math.min(...loadVectors(seats, n).map((v) => starvedOf(seats, v))),
+        );
+        expect(spreadOf(seats, loads), `${n} gæster, pladser ${seats}: ${loads}`).toBeLessThan(
+          Math.min(...loadVectors(seats, n).filter((v) => starvedOf(seats, v) === starvedOf(seats, loads)).map((v) => spreadOf(seats, v))) + EPS,
+        );
+      }
+    }
+  });
+
+  it('intet bord får under halvdelen af den jævne andel', () => {
+    const seats = [4, 8, 12];
+    for (let n = 6; n <= 24; n++) {
+      const p: Problem = { guests: guestsOf(n), tables: tablesOf(seats), together: [], apart: [] };
+      const loads = loadsOf(p, solved(p));
+      const total = 24;
+      loads.forEach((l, i) => expect(2 * l * total, `bord ${i + 1} ved ${n} gæster`).toBeGreaterThanOrEqual(n * seats[i]!));
+    }
+  });
+
+  it('en gæst alene fylder ikke et helt bord op', () => {
+    const p: Problem = { guests: guestsOf(1), tables: tablesOf([8, 8]), together: [], apart: [] };
+    expect(loadsOf(p, solved(p)).sort()).toEqual([0, 1]);
+  });
+});
+
+describe('krav og ønsker har forrang for jævnheden', () => {
+  it('en sammen-gruppe på 8 tvinger 8 og 2, og kravet holder', () => {
+    const together: Pair[] = [];
+    for (let i = 0; i < 7; i++) together.push([`g${i}`, `g${i + 1}`]);
+    const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together, apart: [] };
+    expect(loadsOf(p, solved(p)).sort()).toEqual([2, 8]);
+  });
+
+  it('en kæde af ønsker, der kun kan opfyldes ved et skævt bord, holder ønskerne frem for 5 og 5', () => {
+    const wishes: Pair[] = [];
+    for (let i = 0; i < 7; i++) wishes.push([`g${i}`, `g${i + 1}`]);
+    for (const seed of [1, 2, 3]) {
+      const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], wishes, seed };
+      const r = solve(p);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      expect(r.wishesMet).toBe(7);
+      expect(loadsOf(p, r.assignment).sort()).toEqual([2, 8]);
+    }
+  });
+
+  it('ønskerne holdes, og resten fordeles så jævnt som muligt', () => {
+    // g0..g5 hænger sammen i en kæde (5 ønsker). De fire øvrige gæster er uden ønsker.
+    // 5 og 5 koster et ønske; 6 og 4 holder alle ønsker og er den jævneste fordeling, der gør det.
+    const wishes: Pair[] = [];
+    for (let i = 0; i < 5; i++) wishes.push([`g${i}`, `g${i + 1}`]);
+    for (const seed of [1, 2, 3, 4]) {
+      const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], wishes, seed };
+      const r = solve(p);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      expect(r.wishesMet).toBe(5);
+      expect(loadsOf(p, r.assignment).sort()).toEqual([4, 6]);
+    }
+  });
+
+  it('ønsker, der ikke kræver skævhed, giver både alle ønsker og en jævn fordeling', () => {
+    const wishes: Pair[] = [['g0', 'g1'], ['g2', 'g3'], ['g4', 'g5'], ['g6', 'g7'], ['g8', 'g9']];
+    for (const seed of [1, 2, 3]) {
+      const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], wishes, seed };
+      const r = solve(p);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      expect(r.wishesMet).toBe(5);
+      expect(loadsOf(p, r.assignment)).toEqual([5, 5]);
+    }
+  });
+
+  it('en lås, der tvinger skævhed, overholdes, og resten fordeles jævnest muligt', () => {
+    const locked: Record<string, string> = {};
+    for (let i = 0; i < 6; i++) locked[`g${i}`] = 't0';
+    const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], locked };
+    const a = solved(p);
+    for (let i = 0; i < 6; i++) expect(a[`g${i}`]).toBe('t0');
+    expect(loadsOf(p, a)).toEqual([6, 4]);
+  });
+
+  it('"ikke sammen"-krav og kapacitet overholdes, også når fordelingen jævnes', () => {
+    const apart: Pair[] = [['g0', 'g1'], ['g2', 'g3'], ['g4', 'g5']];
+    const p: Problem = { guests: guestsOf(11), tables: tablesOf([6, 10]), together: [['g6', 'g7']], apart };
+    const loads = loadsOf(p, solved(p));
+    expect(loads[0]).toBeLessThanOrEqual(6);
+    expect(loads[1]).toBeLessThanOrEqual(10);
+    expect(spreadOf([6, 10], loads)).toBeLessThan(minSpread([6, 10], 11) + EPS);
+  });
+});
+
+describe('deterministisk', () => {
+  const problems: Problem[] = [
+    { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], seed: 5 },
+    { guests: guestsOf(12), tables: tablesOf([6, 10]), together: [['g0', 'g1']], apart: [['g2', 'g3']], wishes: [['g4', 'g5'], ['g6', 'g7']], seed: 9 },
+    { guests: guestsOf(14), tables: tablesOf([4, 6, 8]), together: [['g0', 'g1'], ['g1', 'g2']], apart: [['g3', 'g4']], wishes: [['g5', 'g6']], locked: { g9: 't2' }, seed: 3 },
+  ];
+
+  it('samme problem og samme seed giver samme plan hver gang', () => {
+    for (const p of problems) {
+      const first = solve(p);
+      expect(first.ok).toBe(true);
+      for (let i = 0; i < 3; i++) expect(solve(p)).toEqual(first);
+    }
+  });
+
+  it('et nyt seed giver stadig en gyldig og lige så jævn plan', () => {
+    const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [] };
+    const plans = new Set<string>();
+    for (let seed = 1; seed <= 12; seed++) {
+      const a = solved({ ...p, seed });
+      expect(loadsOf(p, a)).toEqual([5, 5]);
+      plans.add(JSON.stringify(a));
+    }
+    // "Ny plan" skal kunne give en anden plan; ikke alle seeds må ende i den samme.
+    expect(plans.size).toBeGreaterThan(1);
+  });
+});
+
+describe('mod udtømmende søgning', () => {
+  function lcg(seed: number): () => number {
+    let a = seed;
+    return () => {
+      a = (a * 1103515245 + 12345) & 0x7fffffff;
+      return a / 0x7fffffff;
+    };
+  }
+
+  function randomProblem(seed: number): Problem {
+    const R = lcg(seed);
+    const n = 2 + Math.floor(R() * 6);
+    const T = 2 + Math.floor(R() * 2);
+    const guests = guestsOf(n);
+    const tables = tablesOf(Array.from({ length: T }, () => 2 + Math.floor(R() * 4)));
+    const pair = (): Pair => {
+      const x = Math.floor(R() * n);
+      const y = (x + 1 + Math.floor(R() * (n - 1))) % n;
+      return [`g${x}`, `g${y}`];
+    };
+    const together = Array.from({ length: Math.floor(R() * 3) }, pair);
+    const apart = Array.from({ length: Math.floor(R() * 3) }, pair);
+    const wishes = Array.from({ length: Math.floor(R() * 4) }, pair);
+    const locked: Record<string, string> = {};
+    if (R() < 0.3) locked[`g${Math.floor(R() * n)}`] = `t${Math.floor(R() * T)}`;
+    return { guests, tables, together, apart, wishes, locked, seed };
+  }
+
+  /** Bedste (flest ønsker, så færrest sultne borde, så mindste forskel) over alle gyldige planer. */
+  function bruteBest(p: Problem): { wishes: number; starved: number; spread: number } | null {
+    const seats = p.tables.map((t) => t.seats);
+    const a: Assignment = {};
+    const count = new Array<number>(p.tables.length).fill(0);
+    let best: { wishes: number; starved: number; spread: number } | null = null;
+    const rec = (i: number): void => {
+      if (i === p.guests.length) {
+        if (checkPlan(p, a).length > 0) return;
+        const wishes = (p.wishes ?? []).filter(([x, y]) => a[x] === a[y]).length;
+        const starved = starvedOf(seats, count);
+        const spread = spreadOf(seats, count);
+        if (
+          !best ||
+          wishes > best.wishes ||
+          (wishes === best.wishes && (starved < best.starved || (starved === best.starved && spread < best.spread - EPS)))
+        ) {
+          best = { wishes, starved, spread };
+        }
+        return;
+      }
+      const id = p.guests[i]!.id;
+      p.tables.forEach((t, ti) => {
+        if (count[ti]! >= t.seats) return;
+        a[id] = t.id;
+        count[ti]!++;
+        rec(i + 1);
+        count[ti]!--;
+      });
+      delete a[id];
+    };
+    rec(0);
+    return best;
+  }
+
+  it('flest ønsker først, og derefter den jævneste fordeling, på 1000 små tilfældige problemer', () => {
+    const bad: string[] = [];
+    for (let seed = 1; seed <= 1000; seed++) {
+      const p = randomProblem(seed);
+      const best = bruteBest(p);
+      const r = solve(p);
+      if (r.ok !== (best !== null)) {
+        bad.push(`${seed}: ok=${r.ok}`);
+        continue;
+      }
+      if (!r.ok || !best) continue;
+      const seats = p.tables.map((t) => t.seats);
+      const loads = loadsOf(p, r.assignment);
+      const met = (p.wishes ?? []).filter(([x, y]) => r.assignment[x] === r.assignment[y]).length;
+      if (checkPlan(p, r.assignment).length > 0) bad.push(`${seed}: bryder krav`);
+      else if (met !== best.wishes) bad.push(`${seed}: ${met} ønsker, bedst ${best.wishes}`);
+      else if (starvedOf(seats, loads) !== best.starved) bad.push(`${seed}: ${starvedOf(seats, loads)} sultne borde (${loads}), bedst ${best.starved}`);
+      else if (spreadOf(seats, loads) > best.spread + EPS) bad.push(`${seed}: forskel ${spreadOf(seats, loads).toFixed(3)} (${loads}), bedst ${best.spread.toFixed(3)}`);
+    }
+    expect(bad).toEqual([]);
+  }, 60_000);
+});
