@@ -916,7 +916,11 @@ function balanceTables(gp: GroupProblem, w: WishWeights, tableOf: number[], dead
       for (const u of units) {
         if (work > workEnd || now() > deadline) return;
         for (let t = 0; t < T; t++) if (tryMove(u, t, false)) changed = true;
-        for (const v of units) if (v !== u && trySwap(u, v, false)) changed = true;
+        for (const v of units) {
+          // Uden ønsker ændrer et bytte mellem lige store enheder intet.
+          if (v === u || (w.size === 0 && sizeOf(v) === sizeOf(u))) continue;
+          if (trySwap(u, v, false)) changed = true;
+        }
       }
       if (!changed) return;
     }
@@ -1167,7 +1171,9 @@ export function solve(problem: Problem): SolveResult {
       const b = m.gIndex.get(y);
       if (a !== undefined && b !== undefined) wishes.push([a, b]);
     }
-    if (wishes.length) tableOfGroup = improveWishes(gp, gr, m, wishes, tableOfGroup, deadline - Math.min(BALANCE_RESERVE_MS, limit * 0.1), seed);
+    // Ønskesøgningen holder tid tilbage til jævningen af fordelingen.
+    const wishDeadline = deadline - Math.min(BALANCE_RESERVE_MS, limit * 0.1);
+    if (wishes.length) tableOfGroup = improveWishes(gp, gr, m, wishes, tableOfGroup, wishDeadline, seed);
     tableOfGroup = balancePlan(gp, gr, wishes, tableOfGroup, deadline, seed);
     const assignment: Assignment = {};
     m.guestIds.forEach((id, i) => {
