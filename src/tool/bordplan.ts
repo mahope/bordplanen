@@ -401,18 +401,11 @@ function feasible(p: Problem, cons: Constraint[], deadline: number, seed: number
 // ---------------------------------------------------------------------------
 // Ønsker: lokal søgning (simulated annealing) over flyt og byt af grupper.
 
-function improveWishes(
-  gp: GroupProblem,
-  gr: Groups,
-  m: Model,
-  wishes: [number, number][],
-  tableOf: number[],
-  deadline: number,
-  seed: number,
-): number[] {
-  const { G, T, size, conflicts, lock, seats } = gp;
-  // Vægte mellem grupper.
-  const w = new Map<number, Map<number, number>>();
+type WishWeights = Map<number, Map<number, number>>;
+
+/** Vægte mellem grupper: antal ønsker mellem to grupper, og det største antal ønsker, en plan kan opfylde. */
+function wishWeights(gr: Groups, wishes: [number, number][]): { w: WishWeights; maxScore: number } {
+  const w: WishWeights = new Map();
   let maxScore = 0;
   const addW = (a: number, b: number) => {
     if (!w.has(a)) w.set(a, new Map());
@@ -427,6 +420,20 @@ function improveWishes(
       maxScore++;
     }
   }
+  return { w, maxScore };
+}
+
+function improveWishes(
+  gp: GroupProblem,
+  gr: Groups,
+  m: Model,
+  wishes: [number, number][],
+  tableOf: number[],
+  deadline: number,
+  seed: number,
+): number[] {
+  const { G, T, size, conflicts, lock, seats } = gp;
+  const { w, maxScore } = wishWeights(gr, wishes);
   if (maxScore === 0) return tableOf;
   void m;
   const cur = tableOf.slice();
@@ -562,6 +569,9 @@ function improveWishes(
  * Branch and bound over grupperne med SA-resultatet som udgangspunkt. Lokal søgning kan sidde fast,
  * når bordene er fulde, og en bedre plan kræver flere samtidige byt. Begrænset af tid og antal knuder;
  * for små og mellemstore problemer giver den det optimale antal opfyldte ønsker.
+ *
+ * Med `even` søges i stedet blandt planer med mindst lige så mange opfyldte ønsker som udgangspunktet efter den
+ * jævneste fordeling (ønsker først, så jævnhed).
  */
 function exactWishes(
   gp: GroupProblem,
@@ -570,6 +580,7 @@ function exactWishes(
   incumbent: number[],
   incumbentScore: number,
   deadline: number,
+  even?: { guests: number; totalSeats: number },
 ): number[] {
   const { G, T, size, conflicts, lock, seats } = gp;
   let best = incumbent;
@@ -578,15 +589,25 @@ function exactWishes(
   const cap = seats.slice();
   const cnt = new Int32Array(T * G);
   const used = new Array<number>(T).fill(0);
+  const load = new Array<number>(T).fill(0);
+  const evenOf = () => unevenness(load, seats, even!.guests, even!.totalSeats);
+  let bestEven: Unevenness = [0, 0, 0];
+  if (even) {
+    const loadOf = new Array<number>(T).fill(0);
+    for (let g = 0; g < G; g++) loadOf[incumbent[g]!]! += size[g]!;
+    bestEven = unevenness(loadOf, seats, even.guests, even.totalSeats);
+  }
   const place = (g: number, t: number) => {
     tab[g] = t;
     cap[t]! -= size[g]!;
+    load[t]! += size[g]!;
     used[t]!++;
     for (const h of conflicts[g]!) cnt[t * G + h]!++;
   };
   const unplace = (g: number, t: number) => {
     tab[g] = -1;
     cap[t]! += size[g]!;
+    load[t]! -= size[g]!;
     used[t]!--;
     for (const h of conflicts[g]!) cnt[t * G + h]!--;
   };
@@ -630,19 +651,23 @@ function exactWishes(
   const rec = (i: number): void => {
     if (stop) return;
     // Tæl hvert kald (også blade og afskårne grene), så tids- og knudegrænsen faktisk holder.
-    if ((++nodes & 255) === 0 && (now() > deadline || nodes > 3_000_000)) {
+    if ((++nodes & 255) === 0 && (now() > deadline || nodes > (even ? BALANCE_EXACT_NODES : 3_000_000))) {
       stop = true;
       return;
     }
     if (i === order.length) {
-      if (score > bestScore) {
+      const e = even ? evenOf() : undefined;
+      if (score > bestScore || (e && score === bestScore && evener(e, bestEven))) {
         bestScore = score;
         best = tab.slice();
-        if (bestScore === maxScore) stop = true;
+        if (e) bestEven = e;
+        // Med jævnhed er søgningen først færdig, når fordelingen ikke kan blive jævnere.
+        if (bestScore === maxScore && (!e || perfectlyEven(e))) stop = true;
       }
       return;
     }
-    if (score + rest[i]! <= bestScore) return;
+    // Med jævnhed må en gren gerne ende på samme antal ønsker som den bedste, for den kan være jævnere.
+    if (score + rest[i]! + (even ? 1 : 0) <= bestScore) return;
     // Kapacitetsgrænse: de resterende grupper skal kunne være der.
     let need = 0;
     for (let j = i; j < order.length; j++) need += size[order[j]!]!;
@@ -661,7 +686,9 @@ function exactWishes(
       }
       opts.push([t, gainAt(g, t)]);
     }
-    opts.sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+    // Med jævnhed prøves det mindst fyldte bord først, så de første planer allerede er jævne.
+    const fill = (t: number) => (even ? (load[t]! + size[g]!) / seats[t]! : 0);
+    opts.sort((a, b) => b[1] - a[1] || fill(a[0]) - fill(b[0]) || a[0] - b[0]);
     for (const [t, gain] of opts) {
       place(g, t);
       score += gain;
@@ -673,6 +700,280 @@ function exactWishes(
   };
   rec(0);
   return best;
+}
+
+// ---------------------------------------------------------------------------
+// Jævn fordeling: gæsterne fordeles i forhold til bordenes pladser.
+
+/** Tid, der holdes tilbage til jævningen, når ønskesøgningen ellers ville bruge hele tidsgrænsen. */
+const BALANCE_RESERVE_MS = 100;
+/**
+ * Når jævningen sidder fast i en plan, der ikke er fuldt jævn, rystes planen højst så mange gange og højst så
+ * mange forsøg på flyt og bytte. Lofterne tæller arbejde i stedet for tid, så resultatet er det samme hver gang.
+ */
+const BALANCE_SHAKES = 200;
+const BALANCE_WORK = 60_000;
+/** Op til så mange grupper afsluttes jævningen med en udtømmende søgning på højst så mange knuder. */
+const BALANCE_EXACT_GROUPS = 12;
+const BALANCE_EXACT_NODES = 50_000;
+const EVEN_EPS = 1e-9;
+
+/**
+ * Hvor ujævn en fordeling er (lavere er jævnere). Tuplerne sammenlignes leksikografisk:
+ * 1. antal borde med under halvdelen af den jævne andel (gæster x pladser / pladser i alt),
+ * 2. forskellen mellem den højeste og den laveste belægning (gæster / pladser),
+ * 3. kvadratisk afvigelse fra den jævne andel, vægtet med pladser; afgør, hvilken af to lige store forskelle der er jævnest.
+ */
+type Unevenness = [starved: number, spread: number, deviation: number];
+
+function unevenness(load: number[], seats: number[], guests: number, totalSeats: number): Unevenness {
+  let starved = 0;
+  let lo = Infinity;
+  let hi = -Infinity;
+  let deviation = 0;
+  for (let t = 0; t < seats.length; t++) {
+    const s = seats[t]!;
+    if (s <= 0) continue;
+    const l = load[t]!;
+    if (2 * l * totalSeats < guests * s) starved++;
+    const ratio = l / s;
+    if (ratio < lo) lo = ratio;
+    if (ratio > hi) hi = ratio;
+    const d = l - (guests * s) / totalSeats;
+    deviation += (d * d) / s;
+  }
+  return [starved, hi > lo ? hi - lo : 0, deviation];
+}
+
+function evener(a: Unevenness, b: Unevenness): boolean {
+  if (a[0] !== b[0]) return a[0] < b[0];
+  if (Math.abs(a[1] - b[1]) > EVEN_EPS) return a[1] < b[1];
+  return a[2] < b[2] - EVEN_EPS;
+}
+
+/** Ingen kan blive jævnere: ingen sultne borde og samme belægning ved alle borde. */
+const perfectlyEven = (e: Unevenness): boolean => e[0] === 0 && e[1] <= EVEN_EPS;
+
+/**
+ * Jævner fordelingen af gæster på bordene ud fra en gyldig plan. Der flyttes og byttes enheder, så længe det gør
+ * fordelingen jævnere: en enkelt gruppe, eller grupper, der hænger sammen i opfyldte ønsker og flyttes samlet,
+ * så et ønske ikke brydes undervejs. Hårde krav og pladser holder i hvert skridt, og et skridt må aldrig koste
+ * opfyldte ønsker; ønsker går forud for jævnheden (et skridt, der opfylder flere ønsker, tages altid).
+ * Når søgningen sidder fast, rystes planen med et par tilfældige skridt (uden at koste ønsker) og jævnes igen;
+ * den bedste plan beholdes. Alt er deterministisk for samme seed.
+ */
+function balanceTables(gp: GroupProblem, w: WishWeights, tableOf: number[], deadline: number, seed: number): number[] {
+  const { G, T, size, conflicts, lock, seats } = gp;
+  const cur = tableOf.slice();
+  const cap = seats.slice();
+  const load = new Array<number>(T).fill(0);
+  const cnt = new Int32Array(T * G); // cnt[t*G+g] = antal grupper ved t i konflikt med g
+  /** Genopbygger pladser, belægning og konflikttal ud fra `cur`. */
+  const rebuild = () => {
+    for (let t = 0; t < T; t++) {
+      cap[t] = seats[t]!;
+      load[t] = 0;
+    }
+    cnt.fill(0);
+    for (let g = 0; g < G; g++) {
+      cap[cur[g]!]! -= size[g]!;
+      load[cur[g]!]! += size[g]!;
+      for (const h of conflicts[g]!) cnt[cur[g]! * G + h]!++;
+    }
+  };
+  rebuild();
+  const guests = size.reduce((s, x) => s + x, 0);
+  const totalSeats = seats.reduce((s, x) => s + Math.max(0, x), 0);
+  const movable: number[] = [];
+  for (let g = 0; g < G; g++) if (lock[g] === -1) movable.push(g);
+  if (T < 2 || guests === 0 || totalSeats === 0 || movable.length === 0) return cur;
+
+  const random = rng(seed ^ 0x85ebca6b);
+  for (let i = movable.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [movable[i], movable[j]] = [movable[j]!, movable[i]!];
+  }
+
+  // mark[g] = 1 for enheden, der flyttes (eller byttes væk fra sit bord), 2 for enheden, den byttes med.
+  const mark = new Uint8Array(G);
+  /** Vægten af ønsker mellem g og grupperne ved t, undtagen dem i enheden `skip` (0 = ingen). */
+  const wishAt = (g: number, t: number, skip: number): number => {
+    let s = 0;
+    const mg = w.get(g);
+    if (!mg) return 0;
+    for (const [h, k] of mg) if (cur[h] === t && (skip === 0 || mark[h] !== skip)) s += k;
+    return s;
+  };
+  const sizeOf = (u: number[]) => u.reduce((s, g) => s + size[g]!, 0);
+  /** Enhedens bord, eller -1 hvis enhedens grupper ikke længere sidder samlet. */
+  const tableOfUnit = (u: number[]): number => {
+    const t = cur[u[0]!]!;
+    return u.every((g) => cur[g] === t) ? t : -1;
+  };
+  const move = (g: number, t: number) => {
+    const f = cur[g]!;
+    for (const h of conflicts[g]!) {
+      cnt[f * G + h]!--;
+      cnt[t * G + h]!++;
+    }
+    cap[f]! += size[g]!;
+    cap[t]! -= size[g]!;
+    load[f]! -= size[g]!;
+    load[t]! += size[g]!;
+    cur[g] = t;
+  };
+  /** Enheder: hver flytbar gruppe for sig, og grupper, der hænger sammen i opfyldte ønsker (uden låste grupper). */
+  const unitsNow = (): number[][] => {
+    const uf = new UnionFind(G);
+    for (const [g, mg] of w) for (const h of mg.keys()) if (cur[g] === cur[h]) uf.union(g, h);
+    const byRoot = new Map<number, number[]>();
+    for (let g = 0; g < G; g++) {
+      const r = uf.find(g);
+      if (!byRoot.has(r)) byRoot.set(r, []);
+      byRoot.get(r)!.push(g);
+    }
+    const out: number[][] = movable.map((g) => [g]);
+    for (const comp of byRoot.values()) if (comp.length > 1 && comp.every((g) => lock[g] === -1)) out.push(comp);
+    return out;
+  };
+
+  let even = unevenness(load, seats, guests, totalSeats);
+  /** Opfyldte ønsker, vundet siden start. */
+  let gain = 0;
+  /** Antal forsøg på flyt og bytte indtil nu. */
+  let work = 0;
+  const withLoad = (a: number, da: number, b: number, db: number): Unevenness => {
+    load[a]! += da;
+    load[b]! += db;
+    const next = unevenness(load, seats, guests, totalSeats);
+    load[a]! -= da;
+    load[b]! -= db;
+    return next;
+  };
+
+  /** Flytter enheden u til bord t, hvis det koster ingen ønsker og (medmindre `force`) gør fordelingen jævnere. */
+  const tryMove = (u: number[], t: number, force: boolean): boolean => {
+    work++;
+    const a = tableOfUnit(u);
+    const sz = sizeOf(u);
+    if (a < 0 || a === t || cap[t]! < sz) return false;
+    for (const g of u) if (cnt[t * G + g]! > 0) return false;
+    for (const g of u) mark[g] = 1;
+    let dWish = 0;
+    for (const g of u) dWish += wishAt(g, t, 0) - wishAt(g, a, 1);
+    for (const g of u) mark[g] = 0;
+    if (dWish < 0) return false;
+    const next = withLoad(a, -sz, t, sz);
+    if (dWish === 0 && !force && !evener(next, even)) return false;
+    for (const g of u) move(g, t);
+    even = next;
+    gain += dWish;
+    return true;
+  };
+
+  /** Bytter enhederne u og v, med samme vilkår som `tryMove`. */
+  const trySwap = (u: number[], v: number[], force: boolean): boolean => {
+    work++;
+    const a = tableOfUnit(u);
+    const b = tableOfUnit(v);
+    if (a < 0 || b < 0 || a === b) return false;
+    const su = sizeOf(u);
+    const sv = sizeOf(v);
+    if (cap[b]! + sv < su || cap[a]! + su < sv) return false;
+    // Konflikter ved det nye bord, når den anden enhed forlader det.
+    for (const g of u) {
+      let c = cnt[b * G + g]!;
+      for (const h of v) if (conflicts[h]!.includes(g)) c--;
+      if (c > 0) return false;
+    }
+    for (const h of v) {
+      let c = cnt[a * G + h]!;
+      for (const g of u) if (conflicts[g]!.includes(h)) c--;
+      if (c > 0) return false;
+    }
+    for (const g of u) mark[g] = 1;
+    for (const h of v) mark[h] = 2;
+    let dWish = 0;
+    for (const g of u) dWish += wishAt(g, b, 2) - wishAt(g, a, 1);
+    for (const h of v) dWish += wishAt(h, a, 1) - wishAt(h, b, 2);
+    for (const g of u) mark[g] = 0;
+    for (const h of v) mark[h] = 0;
+    if (dWish < 0) return false;
+    const next = withLoad(a, sv - su, b, su - sv);
+    if (dWish === 0 && !force && !evener(next, even)) return false;
+    for (const g of u) move(g, b);
+    for (const h of v) move(h, a);
+    even = next;
+    gain += dWish;
+    return true;
+  };
+
+  /** Jævner, indtil intet skridt forbedrer planen mere (eller arbejdet eller tiden er brugt). */
+  const climb = (workEnd: number): void => {
+    for (let pass = 0; pass < 10_000; pass++) {
+      let changed = false;
+      const units = unitsNow();
+      for (const u of units) {
+        if (work > workEnd || now() > deadline) return;
+        for (let t = 0; t < T; t++) if (tryMove(u, t, false)) changed = true;
+        for (const v of units) if (v !== u && trySwap(u, v, false)) changed = true;
+      }
+      if (!changed) return;
+    }
+  };
+
+  climb(Infinity);
+  let best = cur.slice();
+  let bestGain = gain;
+  let bestEven = even;
+  const shakeWorkEnd = work + BALANCE_WORK;
+  for (let round = 0; round < BALANCE_SHAKES && work < shakeWorkEnd && now() < deadline; round++) {
+    if (perfectlyEven(bestEven)) break;
+    const units = unitsNow();
+    const steps = 1 + Math.floor(random() * 2);
+    for (let s = 0; s < steps; s++) {
+      for (let attempt = 0; attempt < 10; attempt++) {
+        const u = units[Math.floor(random() * units.length)]!;
+        const done =
+          random() < 0.5
+            ? tryMove(u, Math.floor(random() * T), true)
+            : trySwap(u, units[Math.floor(random() * units.length)]!, true);
+        if (done) break;
+      }
+    }
+    climb(shakeWorkEnd);
+    if (gain > bestGain || (gain === bestGain && !evener(bestEven, even))) {
+      best = cur.slice();
+      bestGain = gain;
+      bestEven = even;
+    } else {
+      for (let g = 0; g < G; g++) cur[g] = best[g]!;
+      rebuild();
+      gain = bestGain;
+      even = bestEven;
+    }
+  }
+  return best;
+}
+
+/**
+ * Jævner en gyldig plan uden at koste opfyldte ønsker: lokal søgning, og for få grupper en udtømmende søgning
+ * bagefter, som også finder de planer, hvor intet enkelt flyt eller bytte er muligt (fulde borde og
+ * "ikke sammen"-krav). Resultatet er det jævneste, der er fundet blandt planer med mindst lige så mange ønsker.
+ */
+function balancePlan(gp: GroupProblem, gr: Groups, wishes: [number, number][], tableOf: number[], deadline: number, seed: number): number[] {
+  const { w, maxScore } = wishWeights(gr, wishes);
+  let plan = balanceTables(gp, w, tableOf, deadline, seed);
+  const guests = gp.size.reduce((s, x) => s + x, 0);
+  const totalSeats = gp.seats.reduce((s, x) => s + Math.max(0, x), 0);
+  if (gp.G > BALANCE_EXACT_GROUPS || gp.T < 2 || guests === 0 || totalSeats === 0) return plan;
+  const load = new Array<number>(gp.T).fill(0);
+  for (let g = 0; g < gp.G; g++) load[plan[g]!]! += gp.size[g]!;
+  if (perfectlyEven(unevenness(load, gp.seats, guests, totalSeats))) return plan;
+  let score = 0;
+  for (const [g, mg] of w) for (const [h, k] of mg) if (g < h && plan[g] === plan[h]) score += k;
+  plan = exactWishes(gp, w, maxScore, plan, score, deadline, { guests, totalSeats });
+  return plan;
 }
 
 // ---------------------------------------------------------------------------
@@ -866,7 +1167,8 @@ export function solve(problem: Problem): SolveResult {
       const b = m.gIndex.get(y);
       if (a !== undefined && b !== undefined) wishes.push([a, b]);
     }
-    if (wishes.length) tableOfGroup = improveWishes(gp, gr, m, wishes, tableOfGroup, deadline, seed);
+    if (wishes.length) tableOfGroup = improveWishes(gp, gr, m, wishes, tableOfGroup, deadline - Math.min(BALANCE_RESERVE_MS, limit * 0.1), seed);
+    tableOfGroup = balancePlan(gp, gr, wishes, tableOfGroup, deadline, seed);
     const assignment: Assignment = {};
     m.guestIds.forEach((id, i) => {
       assignment[id] = m.tables[tableOfGroup[gr.groupOf[i]!]!]!.id;

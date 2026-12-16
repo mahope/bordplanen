@@ -171,6 +171,19 @@ describe('krav og ønsker har forrang for jævnheden', () => {
   });
 
   it('ønsker, der ikke kræver skævhed, giver både alle ønsker og en jævn fordeling', () => {
+    // Fire par og to enkeltgæster: to par og en enkeltgæst ved hvert bord holder alle ønsker og giver 5 og 5.
+    const wishes: Pair[] = [['g0', 'g1'], ['g2', 'g3'], ['g4', 'g5'], ['g6', 'g7']];
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], wishes, seed };
+      const r = solve(p);
+      expect(r.ok).toBe(true);
+      if (!r.ok) continue;
+      expect(r.wishesMet).toBe(4);
+      expect(loadsOf(p, r.assignment)).toEqual([5, 5]);
+    }
+  });
+
+  it('fem par med ønsker og ingen enkeltgæster: ønskerne holdes, og 4 og 6 er det jævneste, der går', () => {
     const wishes: Pair[] = [['g0', 'g1'], ['g2', 'g3'], ['g4', 'g5'], ['g6', 'g7'], ['g8', 'g9']];
     for (const seed of [1, 2, 3]) {
       const p: Problem = { guests: guestsOf(10), tables: tablesOf([8, 8]), together: [], apart: [], wishes, seed };
@@ -178,7 +191,7 @@ describe('krav og ønsker har forrang for jævnheden', () => {
       expect(r.ok).toBe(true);
       if (!r.ok) continue;
       expect(r.wishesMet).toBe(5);
-      expect(loadsOf(p, r.assignment)).toEqual([5, 5]);
+      expect(loadsOf(p, r.assignment).sort()).toEqual([4, 6]);
     }
   });
 
