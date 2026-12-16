@@ -25,13 +25,13 @@ function spreadOf(seats: number[], loads: number[]): number {
 }
 
 /**
- * Antal borde med under halvdelen af den jævne andel (gæster × pladser / pladser i alt). Et bord, hvis jævne
- * andel er under én gæst, tæller ikke med: det ville kræve en hel gæst, mere end bordets andel.
+ * Antal borde med under halvdelen af den jævne andel (gæster × pladser / pladser i alt). Et bord tæller kun med,
+ * når dets jævne andel er mindst 2 gæster: med færre gæster pr. bord er et tomt bord helt i orden.
  */
 function starvedOf(seats: number[], loads: number[]): number {
   const total = seats.reduce((s, x) => s + x, 0);
   const n = loads.reduce((s, x) => s + x, 0);
-  return loads.filter((l, i) => n * seats[i]! >= total && 2 * l * total < n * seats[i]!).length;
+  return loads.filter((l, i) => n * seats[i]! >= 2 * total && 2 * l * total < n * seats[i]!).length;
 }
 
 /** Antal borde med præcis én gæst. */
@@ -39,11 +39,14 @@ function loneOf(loads: number[]): number {
   return loads.filter((l) => l === 1).length;
 }
 
-/** Hvor ujævn en fordeling er: sultne borde, borde med én gæst, forskel på belægning. Lavere er jævnere. */
-type Rank = [starved: number, lone: number, spread: number];
+/**
+ * Hvor ujævn en fordeling er: borde med én gæst, sultne borde, forskel på belægning. Lavere er jævnere.
+ * En enlig gæst vejer tungere end et underbesat bord.
+ */
+type Rank = [lone: number, starved: number, spread: number];
 
 function rankOf(seats: number[], loads: number[]): Rank {
-  return [starvedOf(seats, loads), loneOf(loads), spreadOf(seats, loads)];
+  return [loneOf(loads), starvedOf(seats, loads), spreadOf(seats, loads)];
 }
 
 /** a er strengt jævnere end b (sammenlignet leksikografisk). */
@@ -51,6 +54,28 @@ function evenerRank(a: Rank, b: Rank): boolean {
   if (a[0] !== b[0]) return a[0] < b[0];
   if (a[1] !== b[1]) return a[1] < b[1];
   return a[2] < b[2] - EPS;
+}
+
+/** Alle fordelinger af n gæster på T lige store borde med s pladser (uden hensyn til rækkefølgen), jævneste først. */
+function bestRankEqual(T: number, s: number, n: number): Rank {
+  const seats = Array.from({ length: T }, () => s);
+  let best: Rank | null = null;
+  const cur: number[] = [];
+  const rec = (i: number, left: number, max: number): void => {
+    if (i === T) {
+      if (left === 0) {
+        const r = rankOf(seats, cur);
+        if (!best || evenerRank(r, best)) best = r;
+      }
+      return;
+    }
+    for (let k = Math.min(max, left); k >= 0; k--) {
+      cur[i] = k;
+      rec(i + 1, left - k, k);
+    }
+  };
+  rec(0, n, s);
+  return best!;
 }
 
 /** Alle fordelinger af n gæster på bordene uden at overskride pladserne. */
@@ -140,7 +165,7 @@ describe('jævn fordeling uden ønsker', () => {
         const p: Problem = { guests: guestsOf(n), tables: tablesOf(seats), together: [], apart: [] };
         const loads = loadsOf(p, solved(p));
         loads.forEach((l, i) => expect(l, `bord ${i + 1} ved ${n} gæster, pladser ${seats}`).toBeLessThanOrEqual(seats[i]!));
-        // Sultne borde, så borde med én gæst, så forskellen: ingen fordeling er jævnere.
+        // Borde med én gæst, så sultne borde, så forskellen: ingen fordeling er jævnere.
         const got = rankOf(seats, loads);
         const best = bestRank(seats, n);
         const label = `${n} gæster, pladser ${seats}: ${loads}`;
@@ -151,12 +176,13 @@ describe('jævn fordeling uden ønsker', () => {
     }
   });
 
-  it('intet bord får under halvdelen af den jævne andel', () => {
+  it('intet bord får under halvdelen af den jævne andel, når andelen er mindst 2 gæster', () => {
     const seats = [4, 8, 12];
-    for (let n = 6; n <= 24; n++) {
+    const total = 24;
+    // Fra 12 gæster er alle bordenes jævne andel mindst 2.
+    for (let n = 12; n <= 24; n++) {
       const p: Problem = { guests: guestsOf(n), tables: tablesOf(seats), together: [], apart: [] };
       const loads = loadsOf(p, solved(p));
-      const total = 24;
       loads.forEach((l, i) => expect(2 * l * total, `bord ${i + 1} ved ${n} gæster`).toBeGreaterThanOrEqual(n * seats[i]!));
     }
   });
@@ -177,9 +203,52 @@ describe('jævn fordeling uden ønsker', () => {
         const p: Problem = { guests: guestsOf(n), tables: tablesOf(seats), together: [], apart: [] };
         const loads = loadsOf(p, solved(p));
         const label = `${n} gæster, pladser ${seats}: ${loads}`;
-        expect(loneOf(loads), label).toBe(bestRank(seats, n)[1]);
+        expect(loneOf(loads), label).toBe(bestRank(seats, n)[0]);
       }
     }
+  });
+
+  it('få gæster ved mange borde: ingen sidder alene, og tomme borde er i orden', () => {
+    // Bordene sættes ofte op, mens gæstelisten stadig tastes ind. Her sad næsten alle alene (3 ved 3x8: 1/1/1).
+    const cases: [number, number, number][] = [
+      [2, 2, 8],
+      [3, 3, 8],
+      [4, 3, 8],
+      [5, 5, 8],
+      [6, 5, 8],
+      [7, 5, 8],
+      [10, 10, 8],
+      [12, 10, 8],
+      [15, 10, 8],
+      [16, 10, 8],
+      [20, 10, 10],
+      [25, 10, 10],
+      [30, 10, 10],
+    ];
+    for (const [n, T, s] of cases) {
+      for (const seed of [1, 2, 3]) {
+        const p: Problem = { guests: guestsOf(n), tables: tablesOf(Array.from({ length: T }, () => s)), together: [], apart: [], seed };
+        const loads = loadsOf(p, solved(p));
+        const label = `${n} gæster ved ${T}x${s}, seed ${seed}: ${loads}`;
+        expect(loneOf(loads), label).toBe(0);
+        // Og planen er den jævneste blandt planer uden enlige gæster.
+        const got = rankOf(p.tables.map((t) => t.seats), loads);
+        const best = bestRankEqual(T, s, n);
+        expect(got[1], label).toBe(best[1]);
+        expect(got[2], label).toBeLessThan(best[2] + EPS);
+      }
+    }
+  });
+
+  it('10 gæster ved 10 borde à 8 pladser: mindst 2 ved hvert bord, der bruges', () => {
+    const p: Problem = { guests: guestsOf(10), tables: tablesOf(Array.from({ length: 10 }, () => 8)), together: [], apart: [] };
+    const loads = loadsOf(p, solved(p));
+    for (const l of loads) expect(l === 0 || l >= 2, `${loads}`).toBe(true);
+  });
+
+  it('en enkelt gæst sidder alene, for der er ingen anden mulighed', () => {
+    const p: Problem = { guests: guestsOf(1), tables: tablesOf([8, 8, 8]), together: [], apart: [] };
+    expect(loneOf(loadsOf(p, solved(p)))).toBe(1);
   });
 
   it('en gæst alene fylder ikke et helt bord op', () => {
@@ -353,7 +422,7 @@ describe('mod udtømmende søgning', () => {
     return { guests, tables, together, apart, wishes, locked, seed };
   }
 
-  /** Bedste (flest ønsker, så færrest sultne borde, så færrest borde med én gæst, så mindste forskel) over alle gyldige planer. */
+  /** Bedste (flest ønsker, så færrest borde med én gæst, så færrest sultne borde, så mindste forskel) over alle gyldige planer. */
   function bruteBest(p: Problem): { wishes: number; rank: Rank } | null {
     const seats = p.tables.map((t) => t.seats);
     const a: Assignment = {};
