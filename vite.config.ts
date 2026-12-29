@@ -37,6 +37,8 @@ export default defineConfig({
   build: {
     target: 'es2023',
     sourcemap: false,
+    // Ny mappe, så en browser, der har gemt et forkert svar under de gamle navne, henter alle filer igen.
+    assetsDir: 'assets/2',
     // Never inline scripts or styles into index.html (CSP forbids inline).
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
